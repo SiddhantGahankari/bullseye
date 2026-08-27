@@ -57,3 +57,9 @@ Thumbs.db
 # Project logs & scratch files
 *.log
 scratch/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+

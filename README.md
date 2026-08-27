@@ -48,6 +48,16 @@ bullseye/
    pip install -r requirements.txt
    ```
 
+3. Configure local environment variables:
+
+   Copy `.env.example` to `.env` and set your local credentials:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   > **Note**: `.env` is ignored by git to protect credentials. Never commit secrets or hardcode sensitive values into source files.
+
 ### Code Quality & Testing
 
 - **Run linter**:
