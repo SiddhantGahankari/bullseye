@@ -31,26 +31,38 @@ bullseye/
 ### Prerequisites
 
 - Python `>= 3.10`
+- [uv](https://docs.astral.sh/uv/) (fast Python package and project manager)
 
-### Setup Environment
+#### Installing uv
 
-1. Create and activate a virtual environment:
+- **Linux / macOS**:
+  ```bash
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  ```
+
+- **Windows**:
+  ```powershell
+  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+  ```
+
+- **Or via pip**:
+  ```bash
+  pip install uv
+  ```
+
+### Setup Environment & Sync Dependencies
+
+1. Synchronize dependencies and create the virtual environment automatically:
 
    ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
+   uv sync
    ```
 
-2. Install Bullseye in editable mode with development dependencies:
+   This creates the local `.venv`, installs Bullseye in editable mode, and installs all development dependencies (`pytest`, `ruff`) locked by `uv.lock`.
 
-   ```bash
-   pip install --upgrade pip setuptools
-   pip install -r requirements.txt
-   ```
+2. Configure local environment variables:
 
-3. Configure local environment variables:
-
-   Copy `.env.example` to `.env` and set your local credentials:
+   Copy `.env.example` to `.env` and configure your local credentials:
 
    ```bash
    cp .env.example .env
@@ -62,17 +74,22 @@ bullseye/
 
 - **Run linter**:
   ```bash
-  ruff check .
+  uv run ruff check .
   ```
 
-- **Run code formatter**:
+- **Run code formatter check**:
   ```bash
-  ruff format --check .
+  uv run ruff format --check .
+  ```
+
+- **Format code**:
+  ```bash
+  uv run ruff format .
   ```
 
 - **Run tests**:
   ```bash
-  pytest
+  uv run pytest
   ```
 
 ## License

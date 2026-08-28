@@ -17,6 +17,12 @@ dev = [
     "ruff>=0.1.0",
 ]
 
+[dependency-groups]
+dev = [
+    "pytest>=7.0",
+    "ruff>=0.1.0",
+]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["config*", "ingestion*", "kafka*", "features*"]
