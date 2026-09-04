@@ -12,8 +12,10 @@ from ingestion.providers.exceptions import (
     MarketDataError,
     ProviderAuthenticationError,
     ProviderConnectionError,
+    ProviderRateLimitError,
     ProviderSubscriptionError,
 )
+from ingestion.providers.recovery import RetryPolicy
 
 __all__ = [
     "AlpacaWebSocketClient",
@@ -23,7 +25,9 @@ __all__ = [
     "MarketDataError",
     "ProviderAuthenticationError",
     "ProviderConnectionError",
+    "ProviderRateLimitError",
     "ProviderSubscriptionError",
     "QuoteCallback",
+    "RetryPolicy",
     "TradeCallback",
 ]

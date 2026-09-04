@@ -9,6 +9,10 @@ class ProviderConnectionError(MarketDataError):
     """Raised when establishing or maintaining a provider connection fails."""
 
 
+class ProviderRateLimitError(ProviderConnectionError):
+    """Raised when a provider refuses a connection due to rate or connection limits."""
+
+
 class ProviderAuthenticationError(MarketDataError):
     """Raised when authentication with a provider fails (fatal)."""
 
