@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+import websockets
 
 from ingestion.models.events import QuoteEvent, TradeEvent
 from ingestion.providers import (
@@ -13,7 +14,9 @@ from ingestion.providers import (
     MalformedMessageError,
     ProviderAuthenticationError,
     ProviderConnectionError,
+    ProviderRateLimitError,
     ProviderSubscriptionError,
+    RetryPolicy,
 )
 
 
@@ -99,7 +102,12 @@ class TestAlpacaConnectionAndAuth:
 
         run_async(_test())
 
-    def test_missing_ws_raises_connection_error(self):
+    def test_default_connection_failure_raises_connection_error(self, monkeypatch):
+        async def _refuse(url):
+            raise OSError("Connection refused")
+
+        monkeypatch.setattr("ingestion.providers.alpaca.websockets.connect", _refuse)
+
         async def _test():
             client = AlpacaWebSocketClient(
                 api_key="KEY",
@@ -107,6 +115,20 @@ class TestAlpacaConnectionAndAuth:
                 websocket_client=None,
             )
             with pytest.raises(ProviderConnectionError):
+                await client.connect()
+
+        run_async(_test())
+
+    def test_injected_socket_cannot_be_reopened(self, mock_ws):
+        async def _test():
+            client = AlpacaWebSocketClient(
+                api_key="KEY",
+                api_secret="SECRET",
+                websocket_client=mock_ws,
+            )
+            await client.disconnect()
+
+            with pytest.raises(ProviderConnectionError, match="No WebSocket client"):
                 await client.connect()
 
         run_async(_test())
@@ -370,3 +392,330 @@ class TestAlpacaMessageProcessing:
             assert isinstance(received_errors[0], ProviderSubscriptionError)
 
         run_async(_test())
+
+
+CONNECTED = json.dumps([{"T": "connected", "msg": "connected"}])
+AUTHENTICATED = json.dumps([{"T": "success", "msg": "authenticated"}])
+HANDSHAKE = [CONNECTED, AUTHENTICATED]
+TRADE = json.dumps(
+    [{"T": "t", "S": "AAPL", "p": 185.5, "s": 100, "t": "2026-08-31T14:30:00Z"}]
+)
+FAST_RETRY = RetryPolicy(
+    base_delay_seconds=0.001, max_delay_seconds=0.001, max_attempts=3, jitter=0
+)
+
+
+def provider_error(code: int, msg: str) -> str:
+    return json.dumps([{"T": "error", "code": code, "msg": msg}])
+
+
+class SlowDropWebSocket(MockWebSocket):
+    """Socket that stays up briefly after its messages run out, then drops."""
+
+    async def recv(self) -> Any:
+        if not self.incoming_messages:
+            await asyncio.sleep(0.01)
+            raise OSError("Socket dropped")
+        return self.incoming_messages.pop(0)
+
+
+class BlockingWebSocket(MockWebSocket):
+    """Socket that waits for traffic after its messages run out, until closed."""
+
+    def __init__(self, incoming_messages: list[Any]) -> None:
+        super().__init__(incoming_messages)
+        self.close_requested = asyncio.Event()
+
+    async def recv(self) -> Any:
+        if not self.incoming_messages:
+            await self.close_requested.wait()
+            raise OSError("Socket closed")
+        return self.incoming_messages.pop(0)
+
+    async def close(self) -> None:
+        self.closed = True
+        self.close_requested.set()
+
+
+class ScriptedFactory:
+    """Connection factory returning (or raising) each scripted item in turn."""
+
+    def __init__(self, *connections: Any) -> None:
+        self.connections = list(connections)
+        self.calls = 0
+
+    async def __call__(self) -> Any:
+        self.calls += 1
+        connection = self.connections.pop(0)
+        if isinstance(connection, Exception):
+            raise connection
+        return connection
+
+
+def make_stopping_client(
+    factory: ScriptedFactory, retry_policy: RetryPolicy = FAST_RETRY
+) -> tuple[AlpacaWebSocketClient, list[TradeEvent]]:
+    """Build a client that stops its run() loop on the first trade it receives."""
+    trades: list[TradeEvent] = []
+
+    async def _on_trade(trade: TradeEvent) -> None:
+        trades.append(trade)
+        await client.disconnect()
+
+    client = AlpacaWebSocketClient(
+        api_key="KEY",
+        api_secret="SECRET",
+        connection_factory=factory,
+        retry_policy=retry_policy,
+        on_trade=_on_trade,
+    )
+    return client, trades
+
+
+def run_bounded(coro) -> None:
+    """Run a coroutine, failing instead of hanging if a loop never ends."""
+    asyncio.run(asyncio.wait_for(coro, timeout=5))
+
+
+class TestAlpacaReconnect:
+    """Tests covering recovery after disconnects and provider errors."""
+
+    def test_listen_raises_when_socket_drops(self):
+        async def _test():
+            client = AlpacaWebSocketClient(
+                api_key="KEY",
+                api_secret="SECRET",
+                websocket_client=MockWebSocket(),
+            )
+            with pytest.raises(ProviderConnectionError):
+                await client.listen()
+
+        run_bounded(_test())
+
+    def test_run_reauthenticates_and_resubscribes_after_drop(self):
+        async def _test():
+            first = MockWebSocket(list(HANDSHAKE))
+            second = MockWebSocket([*HANDSHAKE, TRADE])
+            client, trades = make_stopping_client(ScriptedFactory(first, second))
+
+            await client.run(trades=["aapl"], quotes={"MSFT"})
+
+            assert first.closed is True
+            assert [json.loads(m)["action"] for m in second.sent_messages] == [
+                "auth",
+                "subscribe",
+            ]
+            assert json.loads(second.sent_messages[1]) == {
+                "action": "subscribe",
+                "trades": ["AAPL"],
+                "quotes": ["MSFT"],
+            }
+            assert len(trades) == 1
+
+        run_bounded(_test())
+
+    def test_run_retries_failed_first_connection(self):
+        async def _test():
+            factory = ScriptedFactory(
+                OSError("refused"), MockWebSocket([*HANDSHAKE, TRADE])
+            )
+            client, trades = make_stopping_client(factory)
+
+            await client.run(trades=["AAPL"])
+
+            assert factory.calls == 2
+            assert len(trades) == 1
+
+        run_bounded(_test())
+
+    def test_run_gives_up_when_attempts_run_out(self):
+        async def _test():
+            factory = ScriptedFactory(*[OSError("refused") for _ in range(5)])
+            client, _ = make_stopping_client(factory)
+
+            with pytest.raises(ProviderConnectionError):
+                await client.run(trades=["AAPL"])
+
+            assert factory.calls == FAST_RETRY.max_attempts
+
+        run_bounded(_test())
+
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [CONNECTED, provider_error(402, "auth failed")],
+            [*HANDSHAKE, provider_error(402, "auth failed")],
+        ],
+        ids=["during_handshake", "mid_stream"],
+    )
+    def test_auth_failure_is_fatal_and_closes_socket(self, messages):
+        async def _test():
+            ws = MockWebSocket(messages)
+            factory = ScriptedFactory(ws)
+            client, _ = make_stopping_client(factory)
+
+            with pytest.raises(ProviderAuthenticationError):
+                await client.run(trades=["AAPL"])
+
+            assert factory.calls == 1
+            assert ws.closed is True
+            assert client.is_connected is False
+
+        run_bounded(_test())
+
+    @pytest.mark.parametrize("code", [406, 429])
+    @pytest.mark.parametrize(
+        "prefix",
+        [[], [CONNECTED], HANDSHAKE],
+        ids=["on_connect", "on_auth", "mid_stream"],
+    )
+    def test_rate_limit_errors_back_off_and_retry(self, code, prefix):
+        async def _test():
+            limited = MockWebSocket([*prefix, provider_error(code, "limit exceeded")])
+            factory = ScriptedFactory(limited, MockWebSocket([*HANDSHAKE, TRADE]))
+            client, trades = make_stopping_client(factory)
+
+            await client.run(trades=["AAPL"])
+
+            assert factory.calls == 2
+            assert len(trades) == 1
+
+        run_bounded(_test())
+
+    def test_rate_limit_error_is_raised_when_attempts_run_out(self):
+        async def _test():
+            sockets = [
+                MockWebSocket([CONNECTED, provider_error(406, "limit exceeded")])
+                for _ in range(FAST_RETRY.max_attempts)
+            ]
+            client, _ = make_stopping_client(ScriptedFactory(*sockets))
+
+            with pytest.raises(ProviderRateLimitError):
+                await client.run(trades=["AAPL"])
+
+        run_bounded(_test())
+
+    def test_stable_connections_reset_attempts(self):
+        async def _test():
+            policy = RetryPolicy(
+                base_delay_seconds=0.001,
+                max_delay_seconds=0.001,
+                max_attempts=2,
+                jitter=0,
+            )
+            drops = [SlowDropWebSocket(list(HANDSHAKE)) for _ in range(3)]
+            factory = ScriptedFactory(*drops, MockWebSocket([*HANDSHAKE, TRADE]))
+            client, trades = make_stopping_client(factory, retry_policy=policy)
+
+            await client.run(trades=["AAPL"])
+
+            assert factory.calls == 4
+            assert len(trades) == 1
+
+        run_bounded(_test())
+
+    def test_connections_that_drop_right_away_run_out_of_attempts(self):
+        async def _test():
+            policy = RetryPolicy(
+                base_delay_seconds=0.001,
+                max_delay_seconds=1.0,
+                max_attempts=3,
+                jitter=0,
+            )
+            factory = ScriptedFactory(
+                *[MockWebSocket(list(HANDSHAKE)) for _ in range(5)]
+            )
+            client, _ = make_stopping_client(factory, retry_policy=policy)
+
+            with pytest.raises(ProviderConnectionError):
+                await client.run(trades=["AAPL"])
+
+            assert factory.calls == 3
+
+        run_bounded(_test())
+
+    def test_disconnect_stops_run_without_reconnecting(self):
+        async def _test():
+            ws = BlockingWebSocket(list(HANDSHAKE))
+            factory = ScriptedFactory(ws)
+            client, _ = make_stopping_client(factory)
+
+            task = asyncio.create_task(client.run(trades=["AAPL"]))
+            while not client.is_authenticated:
+                await asyncio.sleep(0.001)
+            await client.disconnect()
+            await task
+
+            assert factory.calls == 1
+            assert ws.closed is True
+
+        run_bounded(_test())
+
+    def test_disconnect_during_handshake_stops_run_cleanly(self):
+        async def _test():
+            policy = RetryPolicy(max_attempts=1)
+            client, _ = make_stopping_client(
+                ScriptedFactory(BlockingWebSocket([])), retry_policy=policy
+            )
+
+            task = asyncio.create_task(client.run(trades=["AAPL"]))
+            while not client.is_connected:
+                await asyncio.sleep(0.001)
+            await client.disconnect()
+            await task
+
+        run_bounded(_test())
+
+    def test_cancelling_run_closes_socket(self):
+        async def _test():
+            ws = BlockingWebSocket(list(HANDSHAKE))
+            client, _ = make_stopping_client(ScriptedFactory(ws))
+
+            task = asyncio.create_task(client.run(trades=["AAPL"]))
+            while not client.is_authenticated:
+                await asyncio.sleep(0.001)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+            assert ws.closed is True
+
+        run_bounded(_test())
+
+    def test_run_recovers_from_real_websocket_drop(self):
+        """Use the real websockets library, whose errors the mocks only imitate."""
+
+        async def _test():
+            subscribes: list[dict[str, Any]] = []
+
+            async def _server(connection):
+                await connection.send(CONNECTED)
+                await connection.recv()
+                await connection.send(AUTHENTICATED)
+                subscribes.append(json.loads(await connection.recv()))
+                if len(subscribes) == 2:
+                    await connection.send(TRADE)
+                    await connection.wait_closed()
+
+            async with websockets.serve(_server, "127.0.0.1", 0) as server:
+                port = server.sockets[0].getsockname()[1]
+                trades: list[TradeEvent] = []
+
+                async def _on_trade(trade: TradeEvent) -> None:
+                    trades.append(trade)
+                    await client.disconnect()
+
+                client = AlpacaWebSocketClient(
+                    api_key="KEY",
+                    api_secret="SECRET",
+                    feed_url=f"ws://127.0.0.1:{port}",
+                    retry_policy=FAST_RETRY,
+                    on_trade=_on_trade,
+                )
+                await client.run(trades=["AAPL"])
+
+            assert len(subscribes) == 2
+            assert subscribes[1]["trades"] == ["AAPL"]
+            assert len(trades) == 1
+
+        run_bounded(_test())

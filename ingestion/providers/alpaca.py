@@ -3,8 +3,10 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
+
+import websockets
 
 from ingestion.normalization import normalize_quote, normalize_trade
 from ingestion.providers.base import (
@@ -17,11 +19,18 @@ from ingestion.providers.exceptions import (
     MalformedMessageError,
     ProviderAuthenticationError,
     ProviderConnectionError,
+    ProviderRateLimitError,
     ProviderSubscriptionError,
 )
+from ingestion.providers.recovery import RetryPolicy
 from ingestion.validation import EventValidator
 
 logger = logging.getLogger(__name__)
+
+# Alpaca stream codes for "connection limit exceeded" and "too many requests".
+RATE_LIMIT_ERROR_CODES = frozenset({406, 429})
+
+ConnectionFactory = Callable[[], Awaitable[Any]]
 
 
 class AlpacaWebSocketClient(BaseMarketDataClient):
@@ -45,6 +54,8 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         on_trade: TradeCallback | None = None,
         on_quote: QuoteCallback | None = None,
         on_error: ErrorCallback | None = None,
+        connection_factory: ConnectionFactory | None = None,
+        retry_policy: RetryPolicy | None = None,
     ) -> None:
         if not api_key or not api_key.strip():
             raise ValueError("api_key must be a non-empty string")
@@ -55,6 +66,11 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         self._api_secret = api_secret.strip()
         self.feed_url = feed_url
         self._ws = websocket_client
+        # An injected socket can't be reopened, so it gets no default factory.
+        if connection_factory is None and websocket_client is None:
+            connection_factory = self._open_websocket
+        self._connection_factory = connection_factory
+        self._retry_policy = retry_policy or RetryPolicy()
 
         self.on_trade = on_trade
         self.on_quote = on_quote
@@ -65,6 +81,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         self._subscribed_quotes: set[str] = set()
         self._is_authenticated: bool = False
         self._is_running: bool = False
+        self._is_stop_requested: bool = False
 
     @property
     def subscribed_trades(self) -> frozenset[str]:
@@ -88,13 +105,16 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
 
     async def connect(self) -> None:
         """Establish WebSocket connection and authenticate with Alpaca."""
-        if self._ws is None:
+        if self._ws is None and self._connection_factory is None:
             raise ProviderConnectionError(
                 "No WebSocket client provided. Provide an active connection."
             )
 
         logger.info("Connecting to Alpaca market data stream...")
         try:
+            if self._ws is None:
+                self._ws = await self._connection_factory()
+
             # First message from Alpaca: [{"T": "connected", "msg": "connected"}]
             init_msg = await self._receive_raw_message()
             self._handle_initial_message(init_msg)
@@ -119,7 +139,72 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
             raise ProviderConnectionError(f"Connection failed: {e}") from e
 
     async def disconnect(self) -> None:
-        """Gracefully close the WebSocket session."""
+        """Gracefully close the WebSocket session and stop any run() loop."""
+        self._is_stop_requested = True
+        await self._close_websocket()
+
+    async def run(
+        self,
+        trades: list[str] | set[str] | None = None,
+        quotes: list[str] | set[str] | None = None,
+    ) -> None:
+        """Stream until disconnect() is called, reconnecting after failures.
+
+        Each connection re-authenticates and resubscribes every remembered symbol.
+        Attempts count consecutive failures, and reset once a connection has stayed
+        up for max_delay_seconds, so a connection that keeps dropping right after
+        connecting still runs out of attempts.
+
+        Args:
+            trades: Symbols to add to the trade subscriptions before connecting.
+            quotes: Symbols to add to the quote subscriptions before connecting.
+
+        Raises:
+            MarketDataError: On a fatal error such as rejected credentials, or the
+                last connection error once the retry policy runs out of attempts.
+        """
+        self._subscribed_trades.update(self._clean_symbols(trades or ()))
+        self._subscribed_quotes.update(self._clean_symbols(quotes or ()))
+        self._is_stop_requested = False
+
+        policy = self._retry_policy
+        loop = asyncio.get_running_loop()
+        attempt = 0
+        try:
+            while not self._is_stop_requested:
+                connected_at = None
+                try:
+                    if not self._is_authenticated:
+                        await self.connect()
+                    await self._resubscribe()
+                    connected_at = loop.time()
+                    await self.listen()
+                except Exception as exc:
+                    if self._is_stop_requested:
+                        return
+                    is_stable = (
+                        connected_at is not None
+                        and loop.time() - connected_at >= policy.max_delay_seconds
+                    )
+                    attempt = 1 if is_stable else attempt + 1
+                    if not policy.should_retry(exc, attempt=attempt):
+                        raise
+                    delay = policy.delay_for(attempt=attempt)
+                    logger.warning(
+                        "Alpaca stream failed on attempt %d (%s); retrying in %.1fs",
+                        attempt,
+                        exc,
+                        delay,
+                    )
+                    await self._close_websocket()
+                    # shortcut: disconnect() during this sleep only takes effect
+                    # when it ends, cancel the run() task for an immediate stop.
+                    await asyncio.sleep(delay)
+        finally:
+            await self._close_websocket()
+
+    async def _close_websocket(self) -> None:
+        """Close the current socket, if any, and clear session state."""
         self._is_running = False
         self._is_authenticated = False
         if self._ws is not None:
@@ -136,7 +221,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
 
     async def subscribe_trades(self, symbols: list[str] | set[str]) -> None:
         """Subscribe to trade events for the specified symbols."""
-        clean = {s.strip().upper() for s in symbols if s and s.strip()}
+        clean = self._clean_symbols(symbols)
         new_symbols = clean - self._subscribed_trades
         if not new_symbols:
             logger.debug("Trade symbols already subscribed: %s", clean)
@@ -149,7 +234,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
 
     async def subscribe_quotes(self, symbols: list[str] | set[str]) -> None:
         """Subscribe to quote events for the specified symbols."""
-        clean = {s.strip().upper() for s in symbols if s and s.strip()}
+        clean = self._clean_symbols(symbols)
         new_symbols = clean - self._subscribed_quotes
         if not new_symbols:
             logger.debug("Quote symbols already subscribed: %s", clean)
@@ -162,7 +247,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
 
     async def unsubscribe_trades(self, symbols: list[str] | set[str]) -> None:
         """Unsubscribe from trade events for the specified symbols."""
-        clean = {s.strip().upper() for s in symbols if s and s.strip()}
+        clean = self._clean_symbols(symbols)
         to_remove = clean & self._subscribed_trades
         if not to_remove:
             return
@@ -174,7 +259,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
 
     async def unsubscribe_quotes(self, symbols: list[str] | set[str]) -> None:
         """Unsubscribe from quote events for the specified symbols."""
-        clean = {s.strip().upper() for s in symbols if s and s.strip()}
+        clean = self._clean_symbols(symbols)
         to_remove = clean & self._subscribed_quotes
         if not to_remove:
             return
@@ -195,6 +280,9 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
                     raw_data = await self._receive_raw_message()
                     await self.process_message(raw_data)
                 except (ProviderConnectionError, ProviderAuthenticationError):
+                    # disconnect() closing the socket mid-receive is a clean stop.
+                    if not self._is_running:
+                        break
                     raise
                 except Exception as e:
                     # Non-fatal message processing errors do not kill loop
@@ -241,6 +329,9 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
 
             try:
                 await self._process_single_item(item)
+            except (ProviderConnectionError, ProviderAuthenticationError):
+                # These end the connection, so they must reach run() to be handled.
+                raise
             except Exception as item_err:
                 # Do not let one malformed item crash batch processing
                 m_type = item.get("T", "unknown")
@@ -311,6 +402,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
             code = item.get("code")
             msg = item.get("msg", "Alpaca provider error")
             logger.error("Alpaca error received [code %s]: %s", code, msg)
+            self._raise_if_rate_limited(item)
             if code == 402 or "auth" in msg.lower():
                 raise ProviderAuthenticationError(f"Authentication failed: {msg}")
             if code == 405 or "symbol" in msg.lower():
@@ -332,6 +424,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
                 logger.info("Alpaca stream handshake confirmed: %s", it.get("msg"))
                 return
             if it.get("T") == "error":
+                self._raise_if_rate_limited(it)
                 raise ProviderConnectionError(f"Connection rejected: {it.get('msg')}")
         logger.warning("Handshake without 'connected' tag: %s", items)
 
@@ -345,6 +438,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
                 logger.info("Authenticated with Alpaca market data stream.")
                 return
             if msg_type == "error":
+                self._raise_if_rate_limited(it)
                 err_msg = it.get("msg", "Authentication failed")
                 logger.error("Authentication failed: %s", err_msg)
                 raise ProviderAuthenticationError(f"Authentication failed: {err_msg}")
@@ -362,9 +456,12 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         send_fn = getattr(self._ws, "send", None) or getattr(self._ws, "send_str", None)
         if send_fn is None:
             raise ProviderConnectionError("WebSocket client lacks a send method.")
-        res = send_fn(data)
-        if asyncio.iscoroutine(res):
-            await res
+        try:
+            res = send_fn(data)
+            if asyncio.iscoroutine(res):
+                await res
+        except Exception as e:
+            raise ProviderConnectionError(f"Connection failed: {e}") from e
 
     async def _receive_raw_message(self) -> Any:
         """Receive the next raw message from the WebSocket."""
@@ -374,14 +471,46 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
             )
 
         recv_fn = getattr(self._ws, "recv", None) or getattr(self._ws, "receive", None)
-        if recv_fn is not None:
-            res = recv_fn()
-            return await res if asyncio.iscoroutine(res) else res
+        try:
+            if recv_fn is not None:
+                res = recv_fn()
+                return await res if asyncio.iscoroutine(res) else res
 
-        if isinstance(self._ws, AsyncIterator):
-            return await self._ws.__anext__()
+            if isinstance(self._ws, AsyncIterator):
+                return await self._ws.__anext__()
+        except Exception as e:
+            raise ProviderConnectionError(f"Connection failed: {e}") from e
 
         raise ProviderConnectionError("WebSocket client lacks a recv/receive method.")
+
+    def _open_websocket(self) -> Awaitable[Any]:
+        """Open a real WebSocket connection to the configured feed."""
+        return websockets.connect(self.feed_url)
+
+    async def _resubscribe(self) -> None:
+        """Send one subscribe request covering every remembered symbol."""
+        channels = {
+            "trades": self._subscribed_trades,
+            "quotes": self._subscribed_quotes,
+        }
+        payload = {
+            name: sorted(symbols) for name, symbols in channels.items() if symbols
+        }
+        if payload:
+            logger.info("Subscribing to remembered symbols: %s", payload)
+            await self._send_json({"action": "subscribe", **payload})
+
+    @staticmethod
+    def _raise_if_rate_limited(item: dict[str, Any]) -> None:
+        """Raise ProviderRateLimitError if an error item carries a rate-limit code."""
+        code = item.get("code")
+        if code in RATE_LIMIT_ERROR_CODES:
+            raise ProviderRateLimitError(f"Rate limited [{code}]: {item.get('msg')}")
+
+    @staticmethod
+    def _clean_symbols(symbols: list[str] | set[str] | tuple[str, ...]) -> set[str]:
+        """Return the symbols stripped, upper-cased, and without blanks."""
+        return {s.strip().upper() for s in symbols if s and s.strip()}
 
     @staticmethod
     def _coerce_to_dict_list(data: Any) -> list[dict[str, Any]]:
