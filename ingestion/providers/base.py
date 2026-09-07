@@ -42,3 +42,11 @@ class BaseMarketDataClient(ABC):
     @abstractmethod
     async def listen(self) -> None:
         """Listen for incoming messages and dispatch parsed events."""
+
+    @abstractmethod
+    async def run(
+        self,
+        trades: list[str] | set[str] | None = None,
+        quotes: list[str] | set[str] | None = None,
+    ) -> None:
+        """Stream the given symbols until disconnected, recovering from failures."""

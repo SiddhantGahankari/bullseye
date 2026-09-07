@@ -30,82 +30,79 @@ def env_file(tmp_path: Path) -> Path:
     return path
 
 
-def test_loads_every_setting_from_env_file(env_file: Path) -> None:
-    settings = load_settings(env_file=env_file)
+class TestLoadSettings:
+    """Tests for building Settings from a .env file and the environment."""
 
-    assert settings.alpaca_api_key == "file-alpaca_api_key"
-    assert settings.kafka_market_events_dlt_topic == (
-        "file-kafka_market_events_dlt_topic"
-    )
+    def test_loads_every_setting_from_env_file(self, env_file: Path) -> None:
+        settings = load_settings(env_file=env_file)
 
+        assert settings.alpaca_api_key == "file-alpaca_api_key"
+        assert settings.kafka_market_events_dlt_topic == (
+            "file-kafka_market_events_dlt_topic"
+        )
 
-def test_default_env_file_is_in_project_root() -> None:
-    assert DEFAULT_ENV_FILE == PROJECT_ROOT / ".env"
+    def test_default_env_file_is_in_project_root(self) -> None:
+        assert DEFAULT_ENV_FILE == PROJECT_ROOT / ".env"
 
+    def test_process_environment_overrides_env_file(
+        self, env_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "broker:9092")
 
-def test_process_environment_overrides_env_file(
-    env_file: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "broker:9092")
+        settings = load_settings(env_file=env_file)
 
-    settings = load_settings(env_file=env_file)
+        assert settings.kafka_bootstrap_servers == "broker:9092"
 
-    assert settings.kafka_bootstrap_servers == "broker:9092"
+    def test_loads_without_env_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in ENV_NAMES:
+            monkeypatch.setenv(name, "value")
 
+        settings = load_settings(env_file=tmp_path / "missing.env")
 
-def test_loads_without_env_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for name in ENV_NAMES:
-        monkeypatch.setenv(name, "value")
+        assert settings.alpaca_feed_url == "value"
 
-    settings = load_settings(env_file=tmp_path / "missing.env")
+    def test_missing_and_blank_settings_are_all_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ALPACA_API_SECRET", "   ")
 
-    assert settings.alpaca_feed_url == "value"
+        with pytest.raises(ValueError) as exc_info:
+            load_settings(env_file=tmp_path / "missing.env")
 
+        for name in ENV_NAMES:
+            assert name in str(exc_info.value)
 
-def test_missing_and_blank_settings_are_all_reported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("ALPACA_API_SECRET", "   ")
+    def test_error_never_includes_secret_values(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ALPACA_API_SECRET", "super-secret")
 
-    with pytest.raises(ValueError) as exc_info:
-        load_settings(env_file=tmp_path / "missing.env")
+        with pytest.raises(ValueError) as exc_info:
+            load_settings(env_file=tmp_path / "missing.env")
 
-    for name in ENV_NAMES:
-        assert name in str(exc_info.value)
+        assert "super-secret" not in str(exc_info.value)
 
+    def test_repr_hides_credentials(self, env_file: Path) -> None:
+        settings_repr = repr(load_settings(env_file=env_file))
 
-def test_error_never_includes_secret_values(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("ALPACA_API_SECRET", "super-secret")
+        assert "file-alpaca_api_key" not in settings_repr
+        assert "file-alpaca_api_secret" not in settings_repr
+        assert "file-alpaca_feed_url" in settings_repr
 
-    with pytest.raises(ValueError) as exc_info:
-        load_settings(env_file=tmp_path / "missing.env")
+    def test_settings_are_immutable(self, env_file: Path) -> None:
+        settings = load_settings(env_file=env_file)
 
-    assert "super-secret" not in str(exc_info.value)
+        with pytest.raises(FrozenInstanceError):
+            settings.alpaca_api_key = "changed"
 
+    def test_example_file_lists_every_setting_and_only_credentials_are_blank(
+        self,
+    ) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            load_settings(env_file=EXAMPLE_ENV_FILE)
 
-def test_repr_hides_credentials(env_file: Path) -> None:
-    settings_repr = repr(load_settings(env_file=env_file))
-
-    assert "file-alpaca_api_key" not in settings_repr
-    assert "file-alpaca_api_secret" not in settings_repr
-    assert "file-alpaca_feed_url" in settings_repr
-
-
-def test_settings_are_immutable(env_file: Path) -> None:
-    settings = load_settings(env_file=env_file)
-
-    with pytest.raises(FrozenInstanceError):
-        settings.alpaca_api_key = "changed"
-
-
-def test_example_file_lists_every_setting_and_only_credentials_are_blank() -> None:
-    with pytest.raises(ValueError) as exc_info:
-        load_settings(env_file=EXAMPLE_ENV_FILE)
-
-    assert str(exc_info.value) == (
-        "Missing required settings: ALPACA_API_KEY, ALPACA_API_SECRET"
-    )
+        assert str(exc_info.value) == (
+            "Missing required settings: ALPACA_API_KEY, ALPACA_API_SECRET"
+        )

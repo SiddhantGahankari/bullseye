@@ -5,6 +5,6 @@ def test_package_import():
     import config
     import features
     import ingestion
-    import kafka
+    import streaming
 
-    assert all([config, features, ingestion, kafka])
+    assert all([config, features, ingestion, streaming])

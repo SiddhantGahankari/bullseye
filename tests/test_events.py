@@ -1,6 +1,6 @@
 """Unit tests for TradeEvent and QuoteEvent data models."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -8,11 +8,23 @@ import pytest
 from ingestion.models.events import QuoteEvent, TradeEvent
 
 
+def make_quote(bid_price: str, ask_price: str) -> QuoteEvent:
+    return QuoteEvent(
+        symbol="MSFT",
+        bid_price=Decimal(bid_price),
+        ask_price=Decimal(ask_price),
+        bid_size=100,
+        ask_size=100,
+        event_time=datetime.now(UTC),
+        provider="finnhub",
+    )
+
+
 class TestTradeEvent:
     """Test suite for TradeEvent creation and model validation."""
 
     def test_valid_trade_event_creation(self):
-        utc_now = datetime.now(timezone.utc)
+        utc_now = datetime.now(UTC)
         trade = TradeEvent(
             symbol="AAPL",
             price=Decimal("150.25"),
@@ -27,112 +39,81 @@ class TestTradeEvent:
         assert trade.provider == "alpaca"
         assert trade.has_utc_timezone() is True
 
-    @pytest.mark.parametrize(
-        ("symbol", "expected_err"),
-        [
-            ("", ValueError),
-            ("   ", ValueError),
-            (123, ValueError),
-            (None, ValueError),
-        ],
-    )
-    def test_invalid_symbol(self, symbol, expected_err):
-        with pytest.raises(expected_err):
+    @pytest.mark.parametrize("symbol", [123, None])
+    def test_invalid_symbol_type(self, symbol):
+        with pytest.raises(TypeError):
             TradeEvent(
                 symbol=symbol,
                 price=Decimal("100.00"),
                 size=10,
-                event_time=datetime.now(timezone.utc),
+                event_time=datetime.now(UTC),
                 provider="alpaca",
             )
 
-    @pytest.mark.parametrize(
-        ("price", "expected_err"),
-        [
-            (100.5, TypeError),  # float is forbidden, Decimal required
-            ("100.5", TypeError),  # string is forbidden
-            (Decimal("0"), ValueError),
-            (Decimal("-10.50"), ValueError),
-        ],
-    )
-    def test_invalid_price(self, price, expected_err):
-        with pytest.raises(expected_err):
+    @pytest.mark.parametrize("price", [100.5, "100.5"])
+    def test_invalid_price_type(self, price):
+        with pytest.raises(TypeError):
             TradeEvent(
                 symbol="AAPL",
                 price=price,
                 size=10,
-                event_time=datetime.now(timezone.utc),
+                event_time=datetime.now(UTC),
                 provider="alpaca",
             )
 
-    @pytest.mark.parametrize(
-        ("size", "expected_err"),
-        [
-            (0, ValueError),
-            (-5, ValueError),
-            (10.5, TypeError),
-            ("100", TypeError),
-            (True, TypeError),  # bool is an int subclass in python
-        ],
-    )
-    def test_invalid_size(self, size, expected_err):
-        with pytest.raises(expected_err):
+    @pytest.mark.parametrize("size", [10.5, "100", True])
+    def test_invalid_size_type(self, size):
+        with pytest.raises(TypeError):
             TradeEvent(
                 symbol="AAPL",
                 price=Decimal("150.00"),
                 size=size,
-                event_time=datetime.now(timezone.utc),
+                event_time=datetime.now(UTC),
                 provider="alpaca",
             )
 
-    def test_naive_datetime_raises_value_error(self):
-        naive_dt = datetime.now()  # timezone-naive local datetime
-        with pytest.raises(ValueError, match="timezone-aware UTC"):
+    def test_invalid_event_time_type(self):
+        with pytest.raises(TypeError):
             TradeEvent(
                 symbol="AAPL",
                 price=Decimal("150.00"),
                 size=10,
-                event_time=naive_dt,
+                event_time="2026-08-31",
                 provider="alpaca",
             )
 
-    def test_non_utc_timezone_raises_value_error(self):
-        est_tz = timezone(timedelta(hours=-5))
-        non_utc_dt = datetime.now(est_tz)
-        with pytest.raises(ValueError, match="timezone-aware UTC"):
+    @pytest.mark.parametrize("provider", [None, 123])
+    def test_invalid_provider_type(self, provider):
+        with pytest.raises(TypeError):
             TradeEvent(
                 symbol="AAPL",
                 price=Decimal("150.00"),
                 size=10,
-                event_time=non_utc_dt,
-                provider="alpaca",
+                event_time=datetime.now(UTC),
+                provider=provider,
             )
 
     @pytest.mark.parametrize(
-        ("provider", "expected_err"),
-        [
-            ("", ValueError),
-            ("   ", ValueError),
-            (None, ValueError),
-            (123, ValueError),
-        ],
+        "event_time",
+        [datetime.now(), datetime.now(timezone(timedelta(hours=-5)))],
+        ids=["naive", "non_utc"],
     )
-    def test_invalid_provider(self, provider, expected_err):
-        with pytest.raises(expected_err):
-            TradeEvent(
-                symbol="AAPL",
-                price=Decimal("150.00"),
-                size=10,
-                event_time=datetime.now(timezone.utc),
-                provider=provider,
-            )
+    def test_has_utc_timezone_is_false_for_other_times(self, event_time):
+        trade = TradeEvent(
+            symbol="AAPL",
+            price=Decimal("150.00"),
+            size=10,
+            event_time=event_time,
+            provider="alpaca",
+        )
+        assert trade.has_utc_timezone() is False
 
 
 class TestQuoteEvent:
     """Test suite for QuoteEvent creation and model validation."""
 
     def test_valid_quote_event_creation(self):
-        utc_now = datetime.now(timezone.utc)
+        utc_now = datetime.now(UTC)
         quote = QuoteEvent(
             symbol="MSFT",
             bid_price=Decimal("310.10"),
@@ -154,7 +135,7 @@ class TestQuoteEvent:
         assert quote.is_locked() is False
 
     def test_locked_quote(self):
-        utc_now = datetime.now(timezone.utc)
+        utc_now = datetime.now(UTC)
         quote = QuoteEvent(
             symbol="MSFT",
             bid_price=Decimal("310.00"),
@@ -167,87 +148,50 @@ class TestQuoteEvent:
         assert quote.is_locked() is True
         assert quote.is_crossed() is False
 
-    def test_bid_greater_than_ask_raises_value_error(self):
-        with pytest.raises(
-            ValueError, match="bid_price cannot be greater than ask_price"
-        ):
-            QuoteEvent(
-                symbol="MSFT",
-                bid_price=Decimal("310.50"),
-                ask_price=Decimal("310.00"),
-                bid_size=100,
-                ask_size=100,
-                event_time=datetime.now(timezone.utc),
-                provider="finnhub",
-            )
+    def test_crossed_quote(self):
+        quote = make_quote(bid_price="310.50", ask_price="310.00")
+        assert quote.is_two_sided() is True
+        assert quote.is_crossed() is True
+        assert quote.is_locked() is False
 
     @pytest.mark.parametrize(
-        ("bid_price", "ask_price", "expected_err"),
-        [
-            (Decimal("0"), Decimal("100"), ValueError),
-            (Decimal("-5"), Decimal("100"), ValueError),
-            (Decimal("100"), Decimal("0"), ValueError),
-            (100.5, Decimal("101.0"), TypeError),
-            (Decimal("100.0"), 101.5, TypeError),
-        ],
+        ("bid_price", "ask_price"),
+        [("0", "100"), ("100", "0"), ("0", "0")],
     )
-    def test_invalid_quote_prices(self, bid_price, ask_price, expected_err):
-        with pytest.raises(expected_err):
+    def test_quote_with_empty_side_is_not_crossed_or_locked(self, bid_price, ask_price):
+        quote = make_quote(bid_price=bid_price, ask_price=ask_price)
+        assert quote.is_two_sided() is False
+        assert quote.is_crossed() is False
+        assert quote.is_locked() is False
+
+    @pytest.mark.parametrize(
+        ("bid_price", "ask_price"),
+        [(100.5, Decimal("101.0")), (Decimal("100.0"), 101.5)],
+    )
+    def test_invalid_quote_price_type(self, bid_price, ask_price):
+        with pytest.raises(TypeError):
             QuoteEvent(
                 symbol="MSFT",
                 bid_price=bid_price,
                 ask_price=ask_price,
                 bid_size=100,
                 ask_size=100,
-                event_time=datetime.now(timezone.utc),
+                event_time=datetime.now(UTC),
                 provider="finnhub",
             )
 
     @pytest.mark.parametrize(
-        ("bid_size", "ask_size", "expected_err"),
-        [
-            (-1, 100, ValueError),
-            (100, -1, ValueError),
-            (10.5, 100, TypeError),
-            (100, "50", TypeError),
-            (False, 100, TypeError),
-        ],
+        ("bid_size", "ask_size"),
+        [(10.5, 100), (100, "50"), (False, 100)],
     )
-    def test_invalid_quote_sizes(self, bid_size, ask_size, expected_err):
-        with pytest.raises(expected_err):
+    def test_invalid_quote_size_type(self, bid_size, ask_size):
+        with pytest.raises(TypeError):
             QuoteEvent(
                 symbol="MSFT",
                 bid_price=Decimal("100.00"),
                 ask_price=Decimal("101.00"),
                 bid_size=bid_size,
                 ask_size=ask_size,
-                event_time=datetime.now(timezone.utc),
-                provider="finnhub",
-            )
-
-    def test_zero_sizes_allowed_for_quotes(self):
-        utc_now = datetime.now(timezone.utc)
-        quote = QuoteEvent(
-            symbol="MSFT",
-            bid_price=Decimal("100.00"),
-            ask_price=Decimal("101.00"),
-            bid_size=0,
-            ask_size=0,
-            event_time=utc_now,
-            provider="finnhub",
-        )
-        assert quote.bid_size == 0
-        assert quote.ask_size == 0
-
-    def test_quote_naive_datetime_raises_value_error(self):
-        naive_dt = datetime.now()  # timezone-naive local datetime
-        with pytest.raises(ValueError, match="timezone-aware UTC"):
-            QuoteEvent(
-                symbol="MSFT",
-                bid_price=Decimal("100.00"),
-                ask_price=Decimal("101.00"),
-                bid_size=10,
-                ask_size=10,
-                event_time=naive_dt,
+                event_time=datetime.now(UTC),
                 provider="finnhub",
             )

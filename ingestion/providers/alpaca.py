@@ -49,7 +49,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         self,
         api_key: str,
         api_secret: str,
-        feed_url: str = "wss://stream.data.alpaca.markets/v2/iex",
+        feed_url: str | None = None,
         websocket_client: Any | None = None,
         on_trade: TradeCallback | None = None,
         on_quote: QuoteCallback | None = None,
@@ -66,8 +66,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         self._api_secret = api_secret.strip()
         self.feed_url = feed_url
         self._ws = websocket_client
-        # An injected socket can't be reopened, so it gets no default factory.
-        if connection_factory is None and websocket_client is None:
+        if connection_factory is None and feed_url is not None:
             connection_factory = self._open_websocket
         self._connection_factory = connection_factory
         self._retry_policy = retry_policy or RetryPolicy()
@@ -107,7 +106,8 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         """Establish WebSocket connection and authenticate with Alpaca."""
         if self._ws is None and self._connection_factory is None:
             raise ProviderConnectionError(
-                "No WebSocket client provided. Provide an active connection."
+                "No connection source: provide feed_url, connection_factory, "
+                "or websocket_client."
             )
 
         logger.info("Connecting to Alpaca market data stream...")

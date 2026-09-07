@@ -21,8 +21,8 @@ from ingestion.providers import (
 
 
 def run_async(coro):
-    """Run an async coroutine synchronously using standard library asyncio."""
-    return asyncio.run(coro)
+    """Run a coroutine synchronously, failing instead of hanging if it never ends."""
+    return asyncio.run(asyncio.wait_for(coro, timeout=5))
 
 
 class MockWebSocket:
@@ -102,7 +102,15 @@ class TestAlpacaConnectionAndAuth:
 
         run_async(_test())
 
-    def test_default_connection_failure_raises_connection_error(self, monkeypatch):
+    def test_missing_connection_source_raises_connection_error(self):
+        async def _test():
+            client = AlpacaWebSocketClient(api_key="KEY", api_secret="SECRET")
+            with pytest.raises(ProviderConnectionError, match="No connection source"):
+                await client.connect()
+
+        run_async(_test())
+
+    def test_feed_url_connection_failure_raises_connection_error(self, monkeypatch):
         async def _refuse(url):
             raise OSError("Connection refused")
 
@@ -112,9 +120,9 @@ class TestAlpacaConnectionAndAuth:
             client = AlpacaWebSocketClient(
                 api_key="KEY",
                 api_secret="SECRET",
-                websocket_client=None,
+                feed_url="wss://example.test/stream",
             )
-            with pytest.raises(ProviderConnectionError):
+            with pytest.raises(ProviderConnectionError, match="Connection refused"):
                 await client.connect()
 
         run_async(_test())
@@ -128,7 +136,7 @@ class TestAlpacaConnectionAndAuth:
             )
             await client.disconnect()
 
-            with pytest.raises(ProviderConnectionError, match="No WebSocket client"):
+            with pytest.raises(ProviderConnectionError, match="No connection source"):
                 await client.connect()
 
         run_async(_test())
@@ -370,7 +378,66 @@ class TestAlpacaMessageProcessing:
             assert received_trades[1].symbol == "MSFT"
 
             assert len(received_errors) == 1
-            assert "price must be positive" in str(received_errors[0])
+            assert "price must be greater than zero" in str(received_errors[0])
+
+        run_async(_test())
+
+    @pytest.mark.parametrize(
+        ("bid_price", "ask_price", "bid_size", "ask_size"),
+        [(185.5, 0, 100, 0), (0, 185.5, 0, 100), (186, 185, 100, 100)],
+        ids=["no_ask", "no_bid", "crossed"],
+    )
+    def test_real_market_quotes_are_delivered(
+        self, mock_ws, bid_price, ask_price, bid_size, ask_size
+    ):
+        async def _test():
+            quotes: list[QuoteEvent] = []
+            errors: list[Exception] = []
+            client = AlpacaWebSocketClient(
+                api_key="KEY",
+                api_secret="SECRET",
+                websocket_client=mock_ws,
+                on_quote=quotes.append,
+                on_error=errors.append,
+            )
+
+            await client.process_message(
+                {
+                    "T": "q",
+                    "S": "AAPL",
+                    "bp": bid_price,
+                    "ap": ask_price,
+                    "bs": bid_size,
+                    "as": ask_size,
+                    "t": "2026-08-31T14:30:00.123456789Z",
+                }
+            )
+
+            assert errors == []
+            assert len(quotes) == 1
+
+        run_async(_test())
+
+    def test_invalid_values_reach_on_error_with_reasons(self, mock_ws):
+        async def _test():
+            trades: list[TradeEvent] = []
+            errors: list[Exception] = []
+            client = AlpacaWebSocketClient(
+                api_key="KEY",
+                api_secret="SECRET",
+                websocket_client=mock_ws,
+                on_trade=trades.append,
+                on_error=errors.append,
+            )
+
+            await client.process_message(
+                {"T": "t", "S": "AAPL", "p": -1, "s": 0, "t": "2026-08-31T14:30:00Z"}
+            )
+
+            assert trades == []
+            assert isinstance(errors[0], MalformedMessageError)
+            assert "price" in str(errors[0])
+            assert "size" in str(errors[0])
 
         run_async(_test())
 
@@ -472,11 +539,6 @@ def make_stopping_client(
     return client, trades
 
 
-def run_bounded(coro) -> None:
-    """Run a coroutine, failing instead of hanging if a loop never ends."""
-    asyncio.run(asyncio.wait_for(coro, timeout=5))
-
-
 class TestAlpacaReconnect:
     """Tests covering recovery after disconnects and provider errors."""
 
@@ -490,7 +552,7 @@ class TestAlpacaReconnect:
             with pytest.raises(ProviderConnectionError):
                 await client.listen()
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_run_reauthenticates_and_resubscribes_after_drop(self):
         async def _test():
@@ -512,7 +574,7 @@ class TestAlpacaReconnect:
             }
             assert len(trades) == 1
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_run_retries_failed_first_connection(self):
         async def _test():
@@ -526,7 +588,7 @@ class TestAlpacaReconnect:
             assert factory.calls == 2
             assert len(trades) == 1
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_run_gives_up_when_attempts_run_out(self):
         async def _test():
@@ -538,7 +600,7 @@ class TestAlpacaReconnect:
 
             assert factory.calls == FAST_RETRY.max_attempts
 
-        run_bounded(_test())
+        run_async(_test())
 
     @pytest.mark.parametrize(
         "messages",
@@ -561,7 +623,7 @@ class TestAlpacaReconnect:
             assert ws.closed is True
             assert client.is_connected is False
 
-        run_bounded(_test())
+        run_async(_test())
 
     @pytest.mark.parametrize("code", [406, 429])
     @pytest.mark.parametrize(
@@ -580,7 +642,7 @@ class TestAlpacaReconnect:
             assert factory.calls == 2
             assert len(trades) == 1
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_rate_limit_error_is_raised_when_attempts_run_out(self):
         async def _test():
@@ -593,7 +655,7 @@ class TestAlpacaReconnect:
             with pytest.raises(ProviderRateLimitError):
                 await client.run(trades=["AAPL"])
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_stable_connections_reset_attempts(self):
         async def _test():
@@ -612,7 +674,7 @@ class TestAlpacaReconnect:
             assert factory.calls == 4
             assert len(trades) == 1
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_connections_that_drop_right_away_run_out_of_attempts(self):
         async def _test():
@@ -632,7 +694,7 @@ class TestAlpacaReconnect:
 
             assert factory.calls == 3
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_disconnect_stops_run_without_reconnecting(self):
         async def _test():
@@ -649,7 +711,7 @@ class TestAlpacaReconnect:
             assert factory.calls == 1
             assert ws.closed is True
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_disconnect_during_handshake_stops_run_cleanly(self):
         async def _test():
@@ -664,7 +726,7 @@ class TestAlpacaReconnect:
             await client.disconnect()
             await task
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_cancelling_run_closes_socket(self):
         async def _test():
@@ -680,7 +742,7 @@ class TestAlpacaReconnect:
 
             assert ws.closed is True
 
-        run_bounded(_test())
+        run_async(_test())
 
     def test_run_recovers_from_real_websocket_drop(self):
         """Use the real websockets library, whose errors the mocks only imitate."""
@@ -718,4 +780,4 @@ class TestAlpacaReconnect:
             assert subscribes[1]["trades"] == ["AAPL"]
             assert len(trades) == 1
 
-        run_bounded(_test())
+        run_async(_test())

@@ -12,25 +12,26 @@ Market Data Provider → Kafka → Apache Flink → BigQuery / Bigtable → Serv
 
 ```text
 bullseye/
-├── config/                  # Configuration management & environment settings
+├── config/                  # Typed settings loaded from the environment & .env
 ├── ingestion/               # Market data client and ingestion pipeline
-│   ├── models/              # Normalized event data models
-│   ├── providers/           # Provider-specific market data clients
-│   └── validation/          # Event validation & schema conformance
-├── kafka/                   # Kafka producer integration & partitioning
+│   ├── models/              # Normalized event data models (field types only)
+│   ├── providers/           # Provider clients, reconnect & retry policy
+│   └── validation/          # Business rules for events
+├── streaming/               # Kafka topics, partitioning & producer integration
 ├── features/                # Real-time feature pipeline components
 │   ├── calculations/        # Feature math (VWAP, volume, spread, etc.)
 │   └── registry/            # Feature registration & metadata definitions
 ├── tests/                   # Unit, integration, and performance benchmarks
+├── .env.example             # Template for local settings
 ├── pyproject.toml           # Project packaging & tool configuration
-└── requirements.txt         # Development dependency link
+└── uv.lock                  # Locked dependency versions
 ```
 
 ## Getting Started
 
 ### Prerequisites
 
-- Python `>= 3.10`
+- Python `>= 3.11`
 - [uv](https://docs.astral.sh/uv/) (fast Python package and project manager)
 
 #### Installing uv
@@ -58,7 +59,7 @@ bullseye/
    uv sync
    ```
 
-   This creates the local `.venv`, installs Bullseye in editable mode, and installs all development dependencies (`pytest`, `ruff`) locked by `uv.lock`.
+   This creates the local `.venv`, installs Bullseye in editable mode, and installs the runtime and development dependencies locked by `uv.lock`.
 
 2. Configure local environment variables:
 
@@ -69,6 +70,63 @@ bullseye/
    ```
 
    > **Note**: `.env` is ignored by git to protect credentials. Never commit secrets or hardcode sensitive values into source files.
+
+## Configuration
+
+`load_settings()` reads these variables from the process environment, then from `.env`. Every variable is required, and a missing or blank one raises an error naming it.
+
+| Variable | Purpose |
+| --- | --- |
+| `ALPACA_API_KEY` | Alpaca API key |
+| `ALPACA_API_SECRET` | Alpaca API secret |
+| `ALPACA_FEED_URL` | Alpaca market data WebSocket URL |
+| `KAFKA_BOOTSTRAP_SERVERS` | Comma-separated Kafka broker addresses |
+| `KAFKA_MARKET_EVENTS_TOPIC` | Topic for valid market events |
+| `KAFKA_MARKET_EVENTS_DLT_TOPIC` | Dead-letter topic for events that can't be processed |
+
+## Usage
+
+Create the Kafka topics. `ensure_topics` skips any that already exist and defaults to one replica for a local broker, so pass `replication_factor=3` on a real cluster:
+
+```python
+from config import load_settings
+from streaming import ensure_topics
+
+settings = load_settings()
+ensure_topics(
+    settings.kafka_bootstrap_servers,
+    topics=[
+        settings.kafka_market_events_topic,
+        settings.kafka_market_events_dlt_topic,
+    ],
+)
+```
+
+Stream market data. `run()` reconnects and resubscribes after dropped connections using exponential backoff. It raises on fatal errors such as rejected credentials, or after 10 failed attempts in a row, and stops when you call `disconnect()`:
+
+```python
+import asyncio
+
+from config import load_settings
+from ingestion.providers import AlpacaWebSocketClient
+
+settings = load_settings()
+client = AlpacaWebSocketClient(
+    api_key=settings.alpaca_api_key,
+    api_secret=settings.alpaca_api_secret,
+    feed_url=settings.alpaca_feed_url,
+    on_trade=print,
+    on_quote=print,
+    on_error=print,
+)
+asyncio.run(client.run(trades=["AAPL"], quotes=["AAPL"]))
+```
+
+### Event validation
+
+Event models only check field types. `EventValidator` applies the business rules, and events that fail go to `on_error` with every reason they failed.
+
+Quotes can be crossed, locked or missing one side (a price of zero) in real market data, so they pass validation. Consumers should check `is_two_sided()`, `is_crossed()` and `is_locked()` before using a quote's spread or midpoint.
 
 ### Code Quality & Testing
 

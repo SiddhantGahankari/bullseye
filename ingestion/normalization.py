@@ -1,7 +1,7 @@
 """Provider-neutral event normalization layer."""
 
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -18,13 +18,13 @@ def _parse_timestamp(value: Any) -> datetime:
     """
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
     if isinstance(value, (int, float)):
         # Timestamps greater than 1e11 are in milliseconds (e.g., 1700000000000)
         timestamp_sec = value / 1000.0 if value > 1e11 else float(value)
-        return datetime.fromtimestamp(timestamp_sec, tz=timezone.utc)
+        return datetime.fromtimestamp(timestamp_sec, tz=UTC)
 
     if isinstance(value, str):
         val = value.strip()
@@ -39,8 +39,8 @@ def _parse_timestamp(value: Any) -> datetime:
         normalized_str = val.replace("Z", "+00:00")
         dt = datetime.fromisoformat(normalized_str)
         if dt.tzinfo is None:
-            return dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
+            return dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
 
     raise ValueError(f"Unsupported timestamp format: {type(value).__name__} ({value})")
 
@@ -54,6 +54,25 @@ def _to_decimal(value: Any) -> Decimal:
     if isinstance(value, float):
         return Decimal(str(value))
     raise TypeError(f"Cannot convert {type(value).__name__} to Decimal: {value}")
+
+
+def _check_input(payload: Any, provider: Any) -> None:
+    """Reject payloads that are not mappings and blank provider identifiers."""
+    if not isinstance(payload, Mapping):
+        type_name = type(payload).__name__
+        raise TypeError(f"Payload must be a dictionary/mapping, got {type_name}")
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError("Provider must be a non-empty string")
+
+
+def _extract_event_time(p: dict[str, Any], event_name: str) -> datetime:
+    """Read and parse the event timestamp from a provider payload."""
+    time_val = (
+        p.get("event_time") if "event_time" in p else p.get("t", p.get("timestamp"))
+    )
+    if time_val is None:
+        raise KeyError(f"Missing timestamp field in {event_name} payload")
+    return _parse_timestamp(time_val)
 
 
 def normalize_trade(payload: Mapping[str, Any], provider: str) -> TradeEvent:
@@ -72,12 +91,7 @@ def normalize_trade(payload: Mapping[str, Any], provider: str) -> TradeEvent:
     Returns:
         A strongly-typed, immutable TradeEvent instance.
     """
-    if not isinstance(payload, Mapping):
-        type_name = type(payload).__name__
-        raise TypeError(f"Payload must be a dictionary/mapping, got {type_name}")
-    if not isinstance(provider, str) or not provider.strip():
-        raise ValueError("Provider must be a non-empty string")
-
+    _check_input(payload, provider)
     p = dict(payload)
 
     # Symbol extraction
@@ -112,12 +126,7 @@ def normalize_trade(payload: Mapping[str, Any], provider: str) -> TradeEvent:
     size = int(size_val)
 
     # Timestamp extraction: Alpaca uses 't' (RFC3339), Finnhub uses 't' (epoch ms)
-    time_val = (
-        p.get("event_time") if "event_time" in p else p.get("t", p.get("timestamp"))
-    )
-    if time_val is None:
-        raise KeyError("Missing timestamp field in trade payload")
-    event_time = _parse_timestamp(time_val)
+    event_time = _extract_event_time(p, "trade")
 
     return TradeEvent(
         symbol=str(symbol).strip().upper(),
@@ -146,12 +155,7 @@ def normalize_quote(payload: Mapping[str, Any], provider: str) -> QuoteEvent:
     Returns:
         A strongly-typed, immutable QuoteEvent instance.
     """
-    if not isinstance(payload, Mapping):
-        type_name = type(payload).__name__
-        raise TypeError(f"Payload must be a dictionary/mapping, got {type_name}")
-    if not isinstance(provider, str) or not provider.strip():
-        raise ValueError("Provider must be a non-empty string")
-
+    _check_input(payload, provider)
     p = dict(payload)
 
     # Symbol extraction
@@ -188,12 +192,7 @@ def normalize_quote(payload: Mapping[str, Any], provider: str) -> QuoteEvent:
     ask_size = int(ask_size_val)
 
     # Timestamp extraction
-    time_val = (
-        p.get("event_time") if "event_time" in p else p.get("t", p.get("timestamp"))
-    )
-    if time_val is None:
-        raise KeyError("Missing timestamp field in quote payload")
-    event_time = _parse_timestamp(time_val)
+    event_time = _extract_event_time(p, "quote")
 
     return QuoteEvent(
         symbol=str(symbol).strip().upper(),

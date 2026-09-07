@@ -1,6 +1,6 @@
 """Unit tests for event normalization with Alpaca-style and Finnhub-style payloads."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -29,7 +29,7 @@ class TestTradeNormalization:
         assert trade.symbol == "AAPL"
         assert trade.price == Decimal("175.25")
         assert trade.size == 100
-        assert trade.event_time == datetime(2026, 8, 31, 14, 30, 0, tzinfo=timezone.utc)
+        assert trade.event_time == datetime(2026, 8, 31, 14, 30, 0, tzinfo=UTC)
         assert trade.provider == "alpaca"
 
         # Validate with existing validation layer
@@ -50,7 +50,7 @@ class TestTradeNormalization:
         assert trade.symbol == "AAPL"
         assert trade.price == Decimal("175.25")
         assert trade.size == 100
-        assert trade.event_time == datetime(2026, 8, 31, 14, 30, 0, tzinfo=timezone.utc)
+        assert trade.event_time == datetime(2026, 8, 31, 14, 30, 0, tzinfo=UTC)
         assert trade.provider == "finnhub"
 
         val_result = EventValidator.validate_trade(trade)
@@ -96,6 +96,17 @@ class TestTradeNormalization:
             normalize_trade({"S": "AAPL", "p": 100, "s": 10}, provider="alpaca")
 
 
+class TestTimestampParsing:
+    """Tests for provider timestamp formats."""
+
+    def test_nanosecond_timestamp_is_truncated_to_microseconds(self):
+        trade = normalize_trade(
+            {"S": "AAPL", "p": 1, "s": 1, "t": "2026-08-31T14:30:00.123456789Z"},
+            provider="alpaca",
+        )
+        assert trade.event_time == datetime(2026, 8, 31, 14, 30, 0, 123456, tzinfo=UTC)
+
+
 class TestQuoteNormalization:
     """Tests for normalize_quote across providers."""
 
@@ -119,7 +130,7 @@ class TestQuoteNormalization:
         assert quote.ask_price == Decimal("315.20")
         assert quote.bid_size == 200
         assert quote.ask_size == 500
-        assert quote.event_time == datetime(2026, 8, 31, 14, 30, 0, tzinfo=timezone.utc)
+        assert quote.event_time == datetime(2026, 8, 31, 14, 30, 0, tzinfo=UTC)
         assert quote.provider == "alpaca"
 
         val_result = EventValidator.validate_quote(quote)
@@ -144,7 +155,7 @@ class TestQuoteNormalization:
         assert quote.ask_price == Decimal("315.20")
         assert quote.bid_size == 200
         assert quote.ask_size == 500
-        assert quote.event_time == datetime(2026, 8, 31, 14, 30, 0, tzinfo=timezone.utc)
+        assert quote.event_time == datetime(2026, 8, 31, 14, 30, 0, tzinfo=UTC)
         assert quote.provider == "finnhub"
 
         val_result = EventValidator.validate_quote(quote)

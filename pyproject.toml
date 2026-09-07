@@ -7,17 +7,12 @@ name = "bullseye"
 version = "0.1.0"
 description = "Low-latency stock-market feature pipeline"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { file = "LICENSE" }
 dependencies = [
+    "confluent-kafka>=2.16.1",
     "python-dotenv>=1.2.4",
     "websockets>=16.1.1",
-]
-
-[project.optional-dependencies]
-dev = [
-    "pytest>=7.0",
-    "ruff>=0.1.0",
 ]
 
 [dependency-groups]
@@ -28,7 +23,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["config*", "ingestion*", "kafka*", "features*"]
+include = ["config*", "ingestion*", "streaming*", "features*"]
 exclude = ["tests*"]
 
 [tool.pytest.ini_options]
@@ -40,7 +35,7 @@ addopts = "-ra -q"
 
 [tool.ruff]
 line-length = 88
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = [

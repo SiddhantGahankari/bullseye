@@ -29,8 +29,20 @@ class ValidationResult:
         return cls(is_valid=False, errors=errors)
 
 
+def _common_errors(event: TradeEvent | QuoteEvent, label: str) -> list[str]:
+    """Collect the errors for the rules that trades and quotes share."""
+    errors: list[str] = []
+    if not event.symbol.strip():
+        errors.append(f"{label} symbol must not be empty")
+    if not event.has_utc_timezone():
+        errors.append(f"{label} event_time must be a timezone-aware UTC datetime")
+    if not event.provider.strip():
+        errors.append(f"{label} provider must not be empty")
+    return errors
+
+
 class EventValidator:
-    """Validates incoming trade and quote events without terminating execution."""
+    """Applies business rules to events and reports failures without raising."""
 
     @staticmethod
     def validate_trade(event: Any) -> ValidationResult:
@@ -38,11 +50,9 @@ class EventValidator:
 
         Rules:
             - Must be an instance of TradeEvent.
-            - Symbol must not be empty or whitespace.
-            - Price must be greater than zero.
-            - Size must be greater than zero.
+            - Symbol and provider must not be empty or whitespace.
+            - Price and size must be greater than zero.
             - Event timestamp must be a valid timezone-aware UTC datetime.
-            - Provider must not be empty or whitespace.
 
         Returns:
             ValidationResult with success status and any collected error messages.
@@ -52,22 +62,13 @@ class EventValidator:
                 f"Expected TradeEvent instance, got {type(event).__name__}"
             )
 
-        errors: list[str] = []
-
-        if not event.symbol or not event.symbol.strip():
-            errors.append("Trade symbol must not be empty")
+        errors = _common_errors(event, "Trade")
 
         if event.price <= 0:
             errors.append(f"Trade price must be greater than zero, got {event.price}")
 
         if event.size <= 0:
             errors.append(f"Trade size must be greater than zero, got {event.size}")
-
-        if not event.has_utc_timezone():
-            errors.append("Trade event_time must be a timezone-aware UTC datetime")
-
-        if not event.provider or not event.provider.strip():
-            errors.append("Trade provider must not be empty")
 
         if errors:
             return ValidationResult.failure(*errors)
@@ -77,14 +78,17 @@ class EventValidator:
     def validate_quote(event: Any) -> ValidationResult:
         """Validate a quote event instance against business rules.
 
+        Crossed and locked quotes are real market states, and one side of a quote
+        can be empty, so all of these pass. Check is_two_sided(), is_crossed() and
+        is_locked() on the event where they matter.
+
         Rules:
             - Must be an instance of QuoteEvent.
-            - Symbol must not be empty or whitespace.
-            - Bid price and ask price must be positive (> 0).
-            - Bid size and ask size must be non-negative (>= 0).
-            - Bid price must not exceed ask price.
+            - Symbol and provider must not be empty or whitespace.
+            - Prices and sizes must be non-negative.
+            - At least one side must have a price.
+            - A side with a zero price must also have a zero size.
             - Event timestamp must be a valid timezone-aware UTC datetime.
-            - Provider must not be empty or whitespace.
 
         Returns:
             ValidationResult with success status and any collected error messages.
@@ -94,38 +98,22 @@ class EventValidator:
                 f"Expected QuoteEvent instance, got {type(event).__name__}"
             )
 
-        errors: list[str] = []
+        errors = _common_errors(event, "Quote")
 
-        if not event.symbol or not event.symbol.strip():
-            errors.append("Quote symbol must not be empty")
+        sides = (
+            ("bid", event.bid_price, event.bid_size),
+            ("ask", event.ask_price, event.ask_size),
+        )
+        for side, price, size in sides:
+            if price < 0:
+                errors.append(f"Quote {side}_price must be non-negative, got {price}")
+            if size < 0:
+                errors.append(f"Quote {side}_size must be non-negative, got {size}")
+            if price == 0 and size > 0:
+                errors.append(f"Quote {side}_size is {size} but {side}_price is zero")
 
-        if event.bid_price <= 0:
-            errors.append(
-                f"Quote bid_price must be greater than zero, got {event.bid_price}"
-            )
-
-        if event.ask_price <= 0:
-            errors.append(
-                f"Quote ask_price must be greater than zero, got {event.ask_price}"
-            )
-
-        if event.bid_price > event.ask_price:
-            errors.append(
-                f"Quote bid_price ({event.bid_price}) cannot exceed "
-                f"ask_price ({event.ask_price})"
-            )
-
-        if event.bid_size < 0:
-            errors.append(f"Quote bid_size must be non-negative, got {event.bid_size}")
-
-        if event.ask_size < 0:
-            errors.append(f"Quote ask_size must be non-negative, got {event.ask_size}")
-
-        if not event.has_utc_timezone():
-            errors.append("Quote event_time must be a timezone-aware UTC datetime")
-
-        if not event.provider or not event.provider.strip():
-            errors.append("Quote provider must not be empty")
+        if event.bid_price == 0 and event.ask_price == 0:
+            errors.append("Quote must have a bid_price or an ask_price")
 
         if errors:
             return ValidationResult.failure(*errors)
