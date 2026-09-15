@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Protocol
@@ -18,6 +19,9 @@ LINGER_MS = 5
 BATCH_SIZE_BYTES = 64 * 1024
 FULL_QUEUE_POLL_SECONDS = 0.1
 DEFAULT_FLUSH_TIMEOUT_SECONDS = 30.0
+
+# Receives the undelivered record value and the reason it failed.
+DeliveryFailureCallback = Callable[[bytes, str], Any]
 
 
 class EventSerializer(Protocol):
@@ -42,17 +46,11 @@ class JsonEventSerializer:
         return value.isoformat() if isinstance(value, datetime) else str(value)
 
 
-class MarketEventProducer:
-    """Publishes market events to Kafka, keyed by symbol, without duplicates."""
+class ReliableProducer:
+    """Publishes records to one Kafka topic with no duplicates and no silent drops."""
 
-    def __init__(
-        self,
-        bootstrap_servers: str,
-        topic: str,
-        serializer: EventSerializer | None = None,
-    ) -> None:
+    def __init__(self, bootstrap_servers: str, topic: str) -> None:
         self._topic = topic
-        self._serializer = serializer or JsonEventSerializer()
         self._producer = Producer(
             {
                 "bootstrap.servers": bootstrap_servers,
@@ -65,15 +63,24 @@ class MarketEventProducer:
             }
         )
 
-    def send(self, event: TradeEvent | QuoteEvent) -> None:
-        """Queue an event for delivery; delivery results arrive asynchronously.
+    def flush(self, timeout_seconds: float = DEFAULT_FLUSH_TIMEOUT_SECONDS) -> int:
+        """Wait for queued records to be delivered, as on shutdown.
+
+        Returns:
+            The number of records still undelivered when the timeout ended.
+        """
+        remaining = self._producer.flush(timeout_seconds)
+        if remaining:
+            logger.error("%d events were not delivered to Kafka", remaining)
+        return remaining
+
+    def _produce(self, key: bytes | None, value: bytes) -> None:
+        """Queue a record for delivery; delivery results arrive asynchronously.
 
         If the local queue is full this blocks until there is room, because dropping
-        the event would lose data. Undelivered messages expire from the queue after
+        the record would lose data. Undelivered messages expire from the queue after
         librdkafka's message.timeout.ms, so a broker outage cannot block forever.
         """
-        key = build_record_key(event)
-        value = self._serializer.serialize(event)
         while True:
             try:
                 self._producer.produce(
@@ -85,24 +92,46 @@ class MarketEventProducer:
                 self._producer.poll(FULL_QUEUE_POLL_SECONDS)
         self._producer.poll(0)
 
-    def flush(self, timeout_seconds: float = DEFAULT_FLUSH_TIMEOUT_SECONDS) -> int:
-        """Wait for queued events to be delivered, as on shutdown.
+    def _on_delivery(self, error: KafkaError | None, message: Message) -> None:
+        """Report the final delivery result for one record."""
+        if error is None:
+            return
+        logger.error(
+            "Failed to deliver event for %r to %s: %s",
+            message.key(),
+            message.topic(),
+            error,
+        )
+        self._handle_delivery_failure(message, error)
 
-        Returns:
-            The number of events still undelivered when the timeout ended.
-        """
-        remaining = self._producer.flush(timeout_seconds)
-        if remaining:
-            logger.error("%d events were not delivered to Kafka", remaining)
-        return remaining
+    def _handle_delivery_failure(self, message: Message, error: KafkaError) -> None:
+        """Respond to a record that Kafka could not accept; override as needed."""
 
-    @staticmethod
-    def _on_delivery(error: KafkaError | None, message: Message) -> None:
-        """Report the final delivery result for one event."""
-        if error is not None:
-            logger.error(
-                "Failed to deliver event for %r to %s: %s",
-                message.key(),
-                message.topic(),
-                error,
-            )
+
+class MarketEventProducer(ReliableProducer):
+    """Publishes market events to Kafka, keyed by symbol."""
+
+    def __init__(
+        self,
+        bootstrap_servers: str,
+        topic: str,
+        serializer: EventSerializer | None = None,
+        on_delivery_failure: DeliveryFailureCallback | None = None,
+    ) -> None:
+        super().__init__(bootstrap_servers, topic)
+        self._serializer = serializer or JsonEventSerializer()
+        self._on_delivery_failure = on_delivery_failure
+
+    def send(self, event: TradeEvent | QuoteEvent) -> None:
+        """Queue an event for delivery; see _produce for behaviour on a full queue."""
+        self._produce(build_record_key(event), self._serializer.serialize(event))
+
+    def _handle_delivery_failure(self, message: Message, error: KafkaError) -> None:
+        """Pass the undelivered record to the failure callback, if there is one."""
+        if self._on_delivery_failure is None:
+            return
+        try:
+            self._on_delivery_failure(message.value(), str(error))
+        except Exception:
+            # Raising here would surface inside an unrelated send() call.
+            logger.exception("Error in on_delivery_failure callback")

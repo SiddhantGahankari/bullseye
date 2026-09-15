@@ -71,6 +71,28 @@ bullseye/
 
    > **Note**: `.env` is ignored by git to protect credentials. Never commit secrets or hardcode sensitive values into source files.
 
+### Code Quality & Testing
+
+- **Run linter**:
+  ```bash
+  uv run ruff check .
+  ```
+
+- **Run code formatter check**:
+  ```bash
+  uv run ruff format --check .
+  ```
+
+- **Format code**:
+  ```bash
+  uv run ruff format .
+  ```
+
+- **Run tests**:
+  ```bash
+  uv run pytest
+  ```
+
 ## Configuration
 
 `load_settings()` reads these variables from the process environment, then from `.env`. Every variable is required, and a missing or blank one raises an error naming it.
@@ -124,31 +146,15 @@ asyncio.run(client.run(trades=["AAPL"], quotes=["AAPL"]))
 
 ### Event validation
 
-Event models only check field types. `EventValidator` applies the business rules, and events that fail go to `on_error` with every reason they failed.
+Event models only check field types. `EventValidator` applies the business rules, and events that fail go to `on_error` and `on_invalid` with every reason they failed.
 
 Quotes can be crossed, locked or missing one side (a price of zero) in real market data, so they pass validation. Consumers should check `is_two_sided()`, `is_crossed()` and `is_locked()` before using a quote's spread or midpoint.
 
-### Code Quality & Testing
+### Dead letters
 
-- **Run linter**:
-  ```bash
-  uv run ruff check .
-  ```
+`DeadLetterPublisher` writes failed payloads to the dead-letter topic with the reason, provider and `failed_at`. Connect it to the client's `on_invalid` for events that can't be processed, and to `MarketEventProducer`'s `on_delivery_failure` for events Kafka didn't accept.
 
-- **Run code formatter check**:
-  ```bash
-  uv run ruff format --check .
-  ```
-
-- **Format code**:
-  ```bash
-  uv run ruff format .
-  ```
-
-- **Run tests**:
-  ```bash
-  uv run pytest
-  ```
+Both share one Kafka cluster, so an outage can stop dead letters too. A dead letter that can't be delivered is logged in full at `CRITICAL`, which is its last copy. On shutdown, flush `MarketEventProducer` first and then `DeadLetterPublisher`, because the first flush can create new dead letters.
 
 ## License
 

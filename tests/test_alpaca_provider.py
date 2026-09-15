@@ -441,6 +441,104 @@ class TestAlpacaMessageProcessing:
 
         run_async(_test())
 
+    @pytest.mark.parametrize(
+        ("raw_message", "expected_raw"),
+        [
+            (
+                {"T": "t", "S": "AAPL", "p": -1, "s": 1, "t": "2026-08-31T14:30:00Z"},
+                {"T": "t", "S": "AAPL", "p": -1, "s": 1, "t": "2026-08-31T14:30:00Z"},
+            ),
+            ({"T": "q", "S": "AAPL"}, {"T": "q", "S": "AAPL"}),
+            ("{not json", "{not json"),
+            ([42], 42),
+            (42, 42),
+        ],
+        ids=["bad_value", "missing_fields", "bad_json", "non_dict_item", "bad_type"],
+    )
+    def test_invalid_payloads_reach_on_invalid(
+        self, mock_ws, raw_message, expected_raw
+    ):
+        async def _test():
+            invalid: list[tuple[Any, Exception]] = []
+            client = AlpacaWebSocketClient(
+                api_key="KEY",
+                api_secret="SECRET",
+                websocket_client=mock_ws,
+                on_invalid=lambda raw, error: invalid.append((raw, error)),
+            )
+
+            await client.process_message(raw_message)
+
+            assert len(invalid) == 1
+            assert invalid[0][0] == expected_raw
+            assert isinstance(invalid[0][1], Exception)
+
+        run_async(_test())
+
+    def test_failing_event_callback_keeps_the_payload(self, mock_ws):
+        async def _test():
+            invalid: list[Any] = []
+
+            def _failing_on_trade(trade: TradeEvent) -> None:
+                raise RuntimeError("producer failed")
+
+            client = AlpacaWebSocketClient(
+                api_key="KEY",
+                api_secret="SECRET",
+                websocket_client=mock_ws,
+                on_trade=_failing_on_trade,
+                on_invalid=lambda raw, error: invalid.append(raw),
+            )
+
+            await client.process_message(TRADE)
+
+            assert invalid == json.loads(TRADE)
+
+        run_async(_test())
+
+    def test_provider_errors_do_not_reach_on_invalid(self, mock_ws):
+        async def _test():
+            invalid: list[Any] = []
+            client = AlpacaWebSocketClient(
+                api_key="KEY",
+                api_secret="SECRET",
+                websocket_client=mock_ws,
+                on_invalid=lambda raw, error: invalid.append(raw),
+            )
+
+            await client.process_message(
+                {"T": "error", "code": 405, "msg": "symbol limit exceeded"}
+            )
+
+            assert invalid == []
+
+        run_async(_test())
+
+    def test_on_invalid_can_be_async_and_failures_do_not_stop_the_batch(self, mock_ws):
+        async def _test():
+            seen: list[Any] = []
+
+            async def _on_invalid(raw: Any, error: Exception) -> None:
+                seen.append(raw)
+                raise RuntimeError("dead-letter publish failed")
+
+            trades: list[TradeEvent] = []
+            client = AlpacaWebSocketClient(
+                api_key="KEY",
+                api_secret="SECRET",
+                websocket_client=mock_ws,
+                on_trade=trades.append,
+                on_invalid=_on_invalid,
+            )
+
+            bad_trade = {"T": "t", "S": "AAPL"}
+            await client.process_message([bad_trade, *json.loads(TRADE)])
+
+            assert seen == [bad_trade]
+            assert len(trades) == 1
+
+        run_async(_test())
+
     def test_provider_subscription_error_handling(self, mock_ws):
         async def _test():
             received_errors: list[Exception] = []

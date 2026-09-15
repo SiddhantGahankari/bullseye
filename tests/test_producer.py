@@ -150,6 +150,34 @@ class TestMarketEventProducer:
         assert client.flush(timeout_seconds=10) == 0
         assert "Failed to deliver" not in caplog.text
 
+    def test_real_client_reports_failed_delivery_to_callback(self, monkeypatch):
+        use_real_client(monkeypatch, **{"message.timeout.ms": 100})
+        failures: list[tuple[bytes, str]] = []
+        client = MarketEventProducer(
+            "127.0.0.1:1",
+            TOPIC,
+            on_delivery_failure=lambda value, reason: failures.append((value, reason)),
+        )
+
+        client.send(TRADE)
+        assert client.flush(timeout_seconds=10) == 0
+
+        assert len(failures) == 1
+        assert json.loads(failures[0][0])["symbol"] == "AAPL"
+        assert failures[0][1]
+
+    def test_failing_delivery_callback_is_contained(self, monkeypatch, caplog):
+        def _raise(value: bytes, reason: str) -> None:
+            raise RuntimeError("dead-letter publish failed")
+
+        use_real_client(monkeypatch, **{"message.timeout.ms": 100})
+        client = MarketEventProducer("127.0.0.1:1", TOPIC, on_delivery_failure=_raise)
+
+        client.send(TRADE)
+        assert client.flush(timeout_seconds=10) == 0
+
+        assert "Error in on_delivery_failure callback" in caplog.text
+
     def test_real_client_logs_failed_delivery(self, monkeypatch, caplog):
         use_real_client(monkeypatch, **{"message.timeout.ms": 100})
         client = MarketEventProducer("127.0.0.1:1", TOPIC)

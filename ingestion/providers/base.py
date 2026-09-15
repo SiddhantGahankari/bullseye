@@ -10,6 +10,8 @@ from ingestion.models.events import QuoteEvent, TradeEvent
 TradeCallback = Callable[[TradeEvent], Any]
 QuoteCallback = Callable[[QuoteEvent], Any]
 ErrorCallback = Callable[[Exception], Any]
+# Receives the raw payload that could not become a valid event, and why.
+InvalidEventCallback = Callable[[Any, Exception], Any]
 
 
 class BaseMarketDataClient(ABC):

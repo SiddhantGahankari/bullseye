@@ -4,6 +4,7 @@ from ingestion.providers.alpaca import AlpacaWebSocketClient
 from ingestion.providers.base import (
     BaseMarketDataClient,
     ErrorCallback,
+    InvalidEventCallback,
     QuoteCallback,
     TradeCallback,
 )
@@ -21,6 +22,7 @@ __all__ = [
     "AlpacaWebSocketClient",
     "BaseMarketDataClient",
     "ErrorCallback",
+    "InvalidEventCallback",
     "MalformedMessageError",
     "MarketDataError",
     "ProviderAuthenticationError",

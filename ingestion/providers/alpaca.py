@@ -12,6 +12,7 @@ from ingestion.normalization import normalize_quote, normalize_trade
 from ingestion.providers.base import (
     BaseMarketDataClient,
     ErrorCallback,
+    InvalidEventCallback,
     QuoteCallback,
     TradeCallback,
 )
@@ -29,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 # Alpaca stream codes for "connection limit exceeded" and "too many requests".
 RATE_LIMIT_ERROR_CODES = frozenset({406, 429})
+
+MARKET_EVENT_TYPES = frozenset({"t", "q"})
 
 ConnectionFactory = Callable[[], Awaitable[Any]]
 
@@ -56,6 +59,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         on_error: ErrorCallback | None = None,
         connection_factory: ConnectionFactory | None = None,
         retry_policy: RetryPolicy | None = None,
+        on_invalid: InvalidEventCallback | None = None,
     ) -> None:
         if not api_key or not api_key.strip():
             raise ValueError("api_key must be a non-empty string")
@@ -74,6 +78,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         self.on_trade = on_trade
         self.on_quote = on_quote
         self.on_error = on_error
+        self.on_invalid = on_invalid
 
         # Track active subscriptions avoiding duplicates
         self._subscribed_trades: set[str] = set()
@@ -309,6 +314,7 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
                 err = MalformedMessageError(f"Invalid JSON format: {json_err}")
                 if self.on_error:
                     self.on_error(err)
+                await self._report_invalid(raw_data, err)
                 return
             items = parsed if isinstance(parsed, list) else [parsed]
         elif isinstance(raw_data, list):
@@ -318,13 +324,16 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         else:
             t_name = type(raw_data).__name__
             logger.error("Unsupported payload type: %s", t_name)
+            err = MalformedMessageError(f"Unsupported payload type: {t_name}")
+            await self._report_invalid(raw_data, err)
             return
 
         for item in items:
             if not isinstance(item, dict):
-                logger.warning(
-                    "Ignoring non-dict item in batch: %s", type(item).__name__
-                )
+                t_name = type(item).__name__
+                logger.warning("Ignoring non-dict item in batch: %s", t_name)
+                err = MalformedMessageError(f"Non-dict item in batch: {t_name}")
+                await self._report_invalid(item, err)
                 continue
 
             try:
@@ -341,6 +350,20 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
                         self.on_error(item_err)
                     except Exception as cb_err:
                         logger.error("Error in on_error callback: %s", cb_err)
+                # Provider notices such as subscription errors are not market data.
+                if m_type in MARKET_EVENT_TYPES:
+                    await self._report_invalid(item, item_err)
+
+    async def _report_invalid(self, raw_payload: Any, error: Exception) -> None:
+        """Hand a payload that produced no event to the on_invalid callback."""
+        if not self.on_invalid:
+            return
+        try:
+            res = self.on_invalid(raw_payload, error)
+            if asyncio.iscoroutine(res):
+                await res
+        except Exception as cb_err:
+            logger.error("Error in on_invalid callback: %s", cb_err)
 
     async def _process_single_item(self, item: dict[str, Any]) -> None:
         """Process a single Alpaca message item based on message type 'T'."""
