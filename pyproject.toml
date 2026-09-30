@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 license = { file = "LICENSE" }
 dependencies = [
     "confluent-kafka>=2.16.1",
+    "fastavro>=1.13.1",
     "python-dotenv>=1.2.4",
     "websockets>=16.1.1",
 ]
@@ -25,6 +26,9 @@ dev = [
 where = ["."]
 include = ["config*", "ingestion*", "streaming*", "features*"]
 exclude = ["tests*"]
+
+[tool.setuptools.package-data]
+streaming = ["schemas/*.avsc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

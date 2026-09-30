@@ -1,0 +1,21 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "bullseye.market.v1",
+  "doc": "A normalized trade or quote. Trade fields are null on quotes and quote fields are null on trades. Field order and nullability must match the Flink source DDL, which is generated from this file.",
+  "fields": [
+    {"name": "schema_version", "type": "int", "doc": "Version of this schema the record was written with."},
+    {"name": "event_id", "type": "string", "doc": "UUID assigned at serialization, used to trace an event end to end."},
+    {"name": "event_type", "type": "string", "doc": "TRADE or QUOTE. A string, not an enum, because Flink's avro format reads enums as strings."},
+    {"name": "symbol", "type": "string"},
+    {"name": "provider", "type": "string"},
+    {"name": "event_time", "type": {"type": "long", "logicalType": "timestamp-micros"}, "doc": "Exchange timestamp in UTC."},
+    {"name": "ingested_at", "type": {"type": "long", "logicalType": "timestamp-micros"}, "doc": "When Bullseye serialized the event, in UTC, for latency measurement."},
+    {"name": "price", "type": ["null", {"type": "bytes", "logicalType": "decimal", "precision": 18, "scale": 8}], "default": null},
+    {"name": "size", "type": ["null", "long"], "default": null},
+    {"name": "bid_price", "type": ["null", {"type": "bytes", "logicalType": "decimal", "precision": 18, "scale": 8}], "default": null},
+    {"name": "ask_price", "type": ["null", {"type": "bytes", "logicalType": "decimal", "precision": 18, "scale": 8}], "default": null},
+    {"name": "bid_size", "type": ["null", "long"], "default": null},
+    {"name": "ask_size", "type": ["null", "long"], "default": null}
+  ]
+}
