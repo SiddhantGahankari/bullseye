@@ -150,6 +150,20 @@ Event models only check field types. `EventValidator` applies the business rules
 
 Quotes can be crossed, locked or missing one side (a price of zero) in real market data, so they pass validation. Consumers should check `is_two_sided()`, `is_crossed()` and `is_locked()` before using a quote's spread or midpoint.
 
+### Record format
+
+`MarketEventProducer` writes each event as schemaless Avro (no Schema Registry framing) using the versioned schema in `streaming/schemas/market_event.v1.avsc`. Trades and quotes share one flat record, with the other type's fields set to null. The serializer adds:
+
+- `schema_version`: the version of the schema the record was written with.
+- `event_id`: a UUID for tracing an event through Kafka and Flink.
+- `ingested_at`: when the event was serialized, used to measure end-to-end latency.
+
+Prices are `decimal(18,8)`. An event whose price has more than 8 decimal places, or more than 10 digits before the point, is not published. It goes to `on_delivery_failure` as JSON, with a reason starting `Serialization failed`.
+
+Read records back with `AvroEventDeserializer().deserialize(value)`, which returns a `MarketEventEnvelope` holding the event and the added fields. `JsonEventSerializer` is still available for debugging.
+
+When the schema changes, add a new `market_event.vN.avsc` and bump `SCHEMA_VERSION`. Never edit a published version, because Flink reads records with a schema generated from it.
+
 ### Dead letters
 
 `DeadLetterPublisher` writes failed payloads to the dead-letter topic with the reason, provider and `failed_at`. Connect it to the client's `on_invalid` for events that can't be processed, and to `MarketEventProducer`'s `on_delivery_failure` for events Kafka didn't accept.

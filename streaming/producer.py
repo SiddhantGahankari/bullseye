@@ -11,6 +11,7 @@ from confluent_kafka import KafkaError, Message, Producer
 
 from ingestion.models import QuoteEvent, TradeEvent
 from streaming.partitioning import RECORD_PARTITIONER, build_record_key
+from streaming.serialization import AvroEventSerializer
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,10 @@ class EventSerializer(Protocol):
 
 
 class JsonEventSerializer:
-    """Stopgap JSON serializer until the shared Avro schema is available."""
+    """Human-readable JSON format, for debugging and dead-letter payloads.
+
+    Production records use AvroEventSerializer, which Flink reads.
+    """
 
     def serialize(self, event: TradeEvent | QuoteEvent) -> bytes:
         """Return the event as JSON, tagged with its type for consumers."""
@@ -119,19 +123,34 @@ class MarketEventProducer(ReliableProducer):
         on_delivery_failure: DeliveryFailureCallback | None = None,
     ) -> None:
         super().__init__(bootstrap_servers, topic)
-        self._serializer = serializer or JsonEventSerializer()
+        self._serializer = serializer or AvroEventSerializer()
         self._on_delivery_failure = on_delivery_failure
 
     def send(self, event: TradeEvent | QuoteEvent) -> None:
-        """Queue an event for delivery; see _produce for behaviour on a full queue."""
-        self._produce(build_record_key(event), self._serializer.serialize(event))
+        """Queue an event for delivery; see _produce for behaviour on a full queue.
+
+        An event that cannot be serialized is not published. It goes to the failure
+        callback as JSON, so the dead-letter topic holds a readable copy.
+        """
+        try:
+            value = self._serializer.serialize(event)
+        except (ValueError, TypeError) as error:
+            reason = f"Serialization failed: {error}"
+            logger.error("Could not serialize event for %s: %s", event.symbol, error)
+            self._report_failure(JsonEventSerializer().serialize(event), reason)
+            return
+        self._produce(build_record_key(event), value)
 
     def _handle_delivery_failure(self, message: Message, error: KafkaError) -> None:
         """Pass the undelivered record to the failure callback, if there is one."""
+        self._report_failure(message.value(), str(error))
+
+    def _report_failure(self, value: bytes, reason: str) -> None:
+        """Call the failure callback without letting its errors escape."""
         if self._on_delivery_failure is None:
             return
         try:
-            self._on_delivery_failure(message.value(), str(error))
+            self._on_delivery_failure(value, reason)
         except Exception:
             # Raising here would surface inside an unrelated send() call.
             logger.exception("Error in on_delivery_failure callback")

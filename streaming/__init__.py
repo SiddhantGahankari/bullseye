@@ -9,14 +9,22 @@ from streaming.producer import (
     MarketEventProducer,
     ReliableProducer,
 )
+from streaming.serialization import (
+    AvroEventDeserializer,
+    AvroEventSerializer,
+    MarketEventEnvelope,
+)
 from streaming.topics import ensure_topics
 
 __all__ = [
     "RECORD_PARTITIONER",
+    "AvroEventDeserializer",
+    "AvroEventSerializer",
     "DeadLetterPublisher",
     "DeliveryFailureCallback",
     "EventSerializer",
     "JsonEventSerializer",
+    "MarketEventEnvelope",
     "MarketEventProducer",
     "ReliableProducer",
     "build_record_key",

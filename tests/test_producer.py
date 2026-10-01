@@ -13,6 +13,7 @@ from ingestion.models import QuoteEvent, TradeEvent
 from streaming import producer as producer_module
 from streaming.partitioning import RECORD_PARTITIONER
 from streaming.producer import JsonEventSerializer, MarketEventProducer
+from streaming.serialization import AvroEventDeserializer
 
 TOPIC = "market-events"
 EVENT_TIME = datetime(2026, 8, 31, 14, 30, 0, 123456, tzinfo=UTC)
@@ -112,7 +113,44 @@ class TestMarketEventProducer:
         record = fake_client._producer.produced[0]
         assert record["topic"] == TOPIC
         assert record["key"] == b"AAPL"
-        assert json.loads(record["value"])["symbol"] == "AAPL"
+        assert AvroEventDeserializer().deserialize(record["value"]).event == TRADE
+
+    def test_unserializable_event_goes_to_failure_callback(self, monkeypatch):
+        monkeypatch.setattr(producer_module, "Producer", FakeProducer)
+        failures: list[tuple[bytes, str]] = []
+        client = MarketEventProducer(
+            "b:9092",
+            TOPIC,
+            on_delivery_failure=lambda value, reason: failures.append((value, reason)),
+        )
+        too_precise = TradeEvent(
+            symbol="AAPL",
+            price=Decimal("1.123456789"),
+            size=1,
+            event_time=EVENT_TIME,
+            provider="alpaca",
+        )
+
+        client.send(too_precise)
+
+        assert client._producer.produced == []
+        assert len(failures) == 1
+        assert json.loads(failures[0][0])["price"] == "1.123456789"
+        assert failures[0][1].startswith("Serialization failed")
+
+    def test_unserializable_event_without_callback_is_logged(self, fake_client, caplog):
+        bad = TradeEvent(
+            symbol="AAPL",
+            price=Decimal("1e20"),
+            size=1,
+            event_time=EVENT_TIME,
+            provider="alpaca",
+        )
+
+        fake_client.send(bad)
+
+        assert fake_client._producer.produced == []
+        assert "Could not serialize event for AAPL" in caplog.text
 
     def test_send_uses_given_serializer(self, monkeypatch):
         class FixedSerializer:
@@ -163,7 +201,7 @@ class TestMarketEventProducer:
         assert client.flush(timeout_seconds=10) == 0
 
         assert len(failures) == 1
-        assert json.loads(failures[0][0])["symbol"] == "AAPL"
+        assert AvroEventDeserializer().deserialize(failures[0][0]).event == TRADE
         assert failures[0][1]
 
     def test_failing_delivery_callback_is_contained(self, monkeypatch, caplog):
