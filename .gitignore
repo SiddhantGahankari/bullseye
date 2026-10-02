@@ -58,6 +58,9 @@ Thumbs.db
 *.log
 scratch/
 
+# Flink connector jars, downloaded by scripts/fetch_flink_jars.sh
+jars/
+
 # Environment variables and secrets
 .env
 .env.*

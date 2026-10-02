@@ -170,6 +170,28 @@ When the schema changes, add a new `market_event.vN.avsc` and bump `SCHEMA_VERSI
 
 Both share one Kafka cluster, so an outage can stop dead letters too. A dead letter that can't be delivered is logged in full at `CRITICAL`, which is its last copy. On shutdown, flush `MarketEventProducer` first and then `DeadLetterPublisher`, because the first flush can create new dead letters.
 
+## Flink job
+
+The `processing/` package holds the Flink job that reads `market-events`. It uses PyFlink, which is an optional dependency group because it is large and needs Java.
+
+1. Install a JDK 17 (or 11), for example `sudo apt install openjdk-17-jdk`.
+2. Install PyFlink with `uv sync --group flink`.
+3. Download the Kafka connector and Avro jars into `jars/` with `scripts/fetch_flink_jars.sh`. Each jar is checked against its Maven Central SHA-1.
+
+The job reads its settings with `load_flink_settings()`, separately from `load_settings()`, so it needs no Alpaca credentials:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `KAFKA_BOOTSTRAP_SERVERS` | required | Kafka broker addresses |
+| `KAFKA_MARKET_EVENTS_TOPIC` | required | Topic to read market events from |
+| `FLINK_CONSUMER_GROUP` | `bullseye-flink` | Consumer group that owns the committed offsets |
+| `FLINK_PARALLELISM` | `1` | Default operator parallelism |
+| `FLINK_JARS_DIR` | `jars` | Folder with the connector jars, relative to the project root |
+
+Tests marked `flink` need PyFlink and a JDK and skip automatically without them, so `uv run pytest` passes either way. To run them, use `uv run --group flink pytest -m flink`.
+
+Flink, the Kafka connector and the Avro jar are pinned together in `pyproject.toml`, `processing/environment.py` and `scripts/fetch_flink_jars.sh`. A test fails if the three disagree.
+
 ## License
 
 This project is licensed under the terms specified in the [LICENSE](LICENSE) file.

@@ -21,10 +21,14 @@ dev = [
     "pytest>=7.0",
     "ruff>=0.1.0",
 ]
+# Optional: `uv sync --group flink`. Needs a JDK 11 or 17 to run.
+flink = [
+    "apache-flink==2.2.1",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["config*", "ingestion*", "streaming*", "features*"]
+include = ["config*", "ingestion*", "streaming*", "features*", "processing*"]
 exclude = ["tests*"]
 
 [tool.setuptools.package-data]
@@ -36,6 +40,9 @@ python_files = ["test_*.py", "*_test.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-ra -q"
+markers = [
+    "flink: needs PyFlink and a JDK; skipped automatically when either is missing",
+]
 
 [tool.ruff]
 line-length = 88
