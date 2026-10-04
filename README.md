@@ -211,6 +211,21 @@ BULLSEYE_TEST_KAFKA_BOOTSTRAP=localhost:9092 uv run --group flink pytest -m "fli
 
 Flink, the Kafka connector and the Avro jar are pinned together in `pyproject.toml`, `processing/environment.py` and `scripts/fetch_flink_jars.sh`. A test fails if the three disagree.
 
+## Feature records
+
+Every computed feature value is wrapped in a `FeatureRecord` (`features/registry`), which carries versioning metadata alongside the values:
+
+| Field | Meaning |
+| --- | --- |
+| `feature_group`, `feature_version` | Which definitions produced the values. Bump `FEATURE_VERSION` whenever a calculation changes, so old and new values are never mixed. |
+| `feature_timestamp` | The market moment the values describe (the window end, in exchange time) |
+| `computed_at` | When Bullseye computed the values |
+| `available_at` | When the values could first be read for serving. Point-in-time retrieval filters on this. |
+
+Build records with `build_feature_record()`, which sets `available_at` to `computed_at`. The stage that writes the online store moves it forward with `with_available_at()` once the write is visible. `to_row()` flattens a record into metadata columns followed by one column per feature.
+
+Records are immutable and check their own fields: UTC timestamps, `available_at` not before `computed_at`, numeric or `None` values, and no feature named like a metadata field. A record computed before its `feature_timestamp` (exchange and local clocks disagreeing) is kept, but `is_clock_skewed()` reports it.
+
 ## License
 
 This project is licensed under the terms specified in the [LICENSE](LICENSE) file.
