@@ -195,6 +195,14 @@ The source table's columns are generated from `market_event.v1.avsc`, because Fl
 
 `build_market_event_stream()` returns two streams: decoded `MarketEventEnvelope`s, and `RejectedRow`s for records that are valid Avro but not valid events, such as an unknown schema version. Every event ID therefore ends up in one stream or the other.
 
+### Event time
+
+Events are timed by their exchange `event_time`, not by when they arrive. The source table adds a `rowtime` column (`event_time` at millisecond precision) and a watermark 2 s behind it (`MAX_OUT_OF_ORDERNESS_MS` in `processing/event_time.py`). Watermarks are generated in the Kafka source, so each partition has its own watermark. A partition that is quiet for 5 s (`SOURCE_IDLE_TIMEOUT_MS`) stops holding the watermark back. Without that, the many empty partitions would stall it whenever few symbols trade.
+
+`order_by_event_time()` keys events by symbol, using the same key as the Kafka records, and emits each symbol's events in event-time order once the watermark passes them. Events are buffered in keyed state, so checkpoints include them. An event that arrives after the watermark has passed it goes to a separate `late` stream.
+
+Both values are starting points until MOD-NFR-TARGETS sets the freshness budget. The out-of-orderness bound adds directly to latency, because each event waits that long for stragglers.
+
 Tests marked `flink` need PyFlink and a JDK, and tests marked `kafka` also need a broker. Both skip automatically, so `uv run pytest` passes either way. To run them against the local Kafka:
 
 ```bash

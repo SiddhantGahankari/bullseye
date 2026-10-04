@@ -1,11 +1,15 @@
 """Flink operators. Importing this module needs PyFlink."""
 
 from pyflink.common import Row, Types
-from pyflink.datastream import OutputTag, ProcessFunction
+from pyflink.common.watermark_strategy import TimestampAssigner
+from pyflink.datastream import KeyedProcessFunction, OutputTag, ProcessFunction
+from pyflink.datastream.state import MapStateDescriptor
 
 from processing.decoding import RejectedRow, decode_row
+from processing.event_time import event_time_millis, is_late
 
 REJECTED_TAG = OutputTag("rejected-market-events", Types.PICKLED_BYTE_ARRAY())
+LATE_TAG = OutputTag("late-market-events", Types.PICKLED_BYTE_ARRAY())
 
 
 class DecodeMarketEvents(ProcessFunction):
@@ -17,3 +21,44 @@ class DecodeMarketEvents(ProcessFunction):
             yield REJECTED_TAG, result
         else:
             yield result
+
+
+class EnvelopeTimestampAssigner(TimestampAssigner):
+    """Uses an envelope's event_time, for streams that do not come from the source
+    table, such as tests and replays."""
+
+    def extract_timestamp(self, value, record_timestamp: int) -> int:
+        return event_time_millis(value.event)
+
+
+class EventTimeSorter(KeyedProcessFunction):
+    """Emits each symbol's events in event-time order once the watermark passes.
+
+    Events are buffered in keyed state by timestamp, which checkpoints include, and
+    released by an event-time timer. Events with the same timestamp keep their
+    arrival order. An event at or behind the watermark goes to LATE_TAG, because
+    everything up to the watermark has already been emitted.
+    """
+
+    def open(self, runtime_context) -> None:
+        self._buffer = runtime_context.get_map_state(
+            MapStateDescriptor(
+                "events-by-timestamp", Types.LONG(), Types.PICKLED_BYTE_ARRAY()
+            )
+        )
+
+    def process_element(self, value, ctx: KeyedProcessFunction.Context):
+        timestamp = ctx.timestamp()
+        if is_late(timestamp, ctx.timer_service().current_watermark()):
+            yield LATE_TAG, value
+            return
+        pending = self._buffer.get(timestamp) or []
+        pending.append(value)
+        self._buffer.put(timestamp, pending)
+        ctx.timer_service().register_event_time_timer(timestamp)
+
+    def on_timer(self, timestamp: int, ctx: KeyedProcessFunction.OnTimerContext):
+        pending = self._buffer.get(timestamp)
+        if pending:
+            self._buffer.remove(timestamp)
+            yield from pending

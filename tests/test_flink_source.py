@@ -2,6 +2,7 @@
 
 import pytest
 
+from processing.event_time import rowtime_column_ddl, watermark_ddl
 from processing.settings import FlinkSettings
 from processing.source import (
     MARKET_EVENTS_TABLE,
@@ -107,6 +108,15 @@ class TestBuildSourceDdl:
         assert "'properties.auto.offset.reset' = 'earliest'" in ddl
         assert "'format' = 'avro'" in ddl
         assert "scan.bounded.mode" not in ddl
+
+    def test_declares_rowtime_and_watermark_after_physical_columns(self):
+        ddl = build_source_ddl(SETTINGS)
+        body = ddl[ddl.index("(") + 1 : ddl.index(") WITH")]
+        definitions = [line.strip().rstrip(",") for line in body.strip().splitlines()]
+
+        assert definitions[: len(build_columns())] == build_columns()
+        assert definitions[-2] == rowtime_column_ddl()
+        assert definitions[-1] == watermark_ddl()
 
     def test_bounded_and_startup_options(self):
         ddl = build_source_ddl(

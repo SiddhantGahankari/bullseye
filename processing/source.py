@@ -9,6 +9,7 @@ schema file keeps the two from drifting.
 
 from typing import Any
 
+from processing.event_time import rowtime_column_ddl, watermark_ddl
 from processing.settings import FlinkSettings
 from streaming.schema import load_raw_schema
 
@@ -77,6 +78,9 @@ def build_source_ddl(
 ) -> str:
     """Return the CREATE TABLE statement for the market events Kafka source.
 
+    The table carries event time in a TIMESTAMP(3) rowtime column, with a
+    watermark MAX_OUT_OF_ORDERNESS_MS behind it.
+
     Args:
         settings: Supplies the brokers, topic and consumer group.
         table_name: Name to register the table under.
@@ -100,6 +104,9 @@ def build_source_ddl(
     if is_bounded:
         options["scan.bounded.mode"] = "latest-offset"
 
-    columns = ",\n".join(f"  {column}" for column in build_columns())
+    # The computed column and watermark are not physical, so the avro format
+    # ignores them and still decodes with the schema's fields only.
+    definitions = [*build_columns(), rowtime_column_ddl(), watermark_ddl()]
+    columns = ",\n".join(f"  {definition}" for definition in definitions)
     with_clause = ",\n".join(f"  {_quote(k)} = {_quote(v)}" for k, v in options.items())
     return f"CREATE TABLE `{table_name}` (\n{columns}\n) WITH (\n{with_clause}\n)"

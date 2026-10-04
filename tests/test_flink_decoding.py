@@ -44,6 +44,12 @@ def test_trade_row_decodes_to_original_event():
     assert result.ingested_at == INGESTED_AT
 
 
+def test_computed_rowtime_column_is_ignored():
+    row = {**flink_row(TRADE), "rowtime": EVENT_TIME.replace(tzinfo=None)}
+
+    assert decode_row(row).event == TRADE
+
+
 def test_quote_row_decodes_to_original_event():
     result = decode_row(flink_row(QUOTE))
 
