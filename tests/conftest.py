@@ -1,9 +1,13 @@
 """Shared pytest configuration."""
 
 import importlib.util
+import os
 import shutil
 
 import pytest
+
+# Broker for tests marked `kafka`, e.g. localhost:9092 from docker-compose.
+KAFKA_TEST_BOOTSTRAP_ENV = "BULLSEYE_TEST_KAFKA_BOOTSTRAP"
 
 
 def _flink_unavailable_reason() -> str | None:
@@ -18,11 +22,15 @@ def _flink_unavailable_reason() -> str | None:
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Skip tests marked `flink` when PyFlink or a JDK is missing."""
-    reason = _flink_unavailable_reason()
-    if reason is None:
-        return
-    skip = pytest.mark.skip(reason=reason)
+    """Skip `flink` tests without PyFlink or a JDK, `kafka` tests without a broker."""
+    reasons = {
+        "flink": _flink_unavailable_reason(),
+        "kafka": None
+        if os.environ.get(KAFKA_TEST_BOOTSTRAP_ENV)
+        else f"Set {KAFKA_TEST_BOOTSTRAP_ENV} to a Kafka broker to run",
+    }
     for item in items:
-        if "flink" in item.keywords:
-            item.add_marker(skip)
+        for marker, reason in reasons.items():
+            if reason is not None and marker in item.keywords:
+                item.add_marker(pytest.mark.skip(reason=reason))
+                break

@@ -186,9 +186,20 @@ The job reads its settings with `load_flink_settings()`, separately from `load_s
 | `KAFKA_MARKET_EVENTS_TOPIC` | required | Topic to read market events from |
 | `FLINK_CONSUMER_GROUP` | `bullseye-flink` | Consumer group that owns the committed offsets |
 | `FLINK_PARALLELISM` | `1` | Default operator parallelism |
+| `FLINK_CHECKPOINT_INTERVAL_MS` | `10000` | Checkpoint interval, which is also how often Kafka offsets are committed |
 | `FLINK_JARS_DIR` | `jars` | Folder with the connector jars, relative to the project root |
 
-Tests marked `flink` need PyFlink and a JDK and skip automatically without them, so `uv run pytest` passes either way. To run them, use `uv run --group flink pytest -m flink`.
+Run the job with `uv run --group flink python -m processing.job`. For now it prints each decoded event.
+
+The source table's columns are generated from `market_event.v1.avsc`, because Flink's `avro` format decodes records with a schema derived from the columns rather than from the schema file. On first start the job reads from the earliest offset. After that it resumes from the offsets its consumer group committed at the last checkpoint.
+
+`build_market_event_stream()` returns two streams: decoded `MarketEventEnvelope`s, and `RejectedRow`s for records that are valid Avro but not valid events, such as an unknown schema version. Every event ID therefore ends up in one stream or the other.
+
+Tests marked `flink` need PyFlink and a JDK, and tests marked `kafka` also need a broker. Both skip automatically, so `uv run pytest` passes either way. To run them against the local Kafka:
+
+```bash
+BULLSEYE_TEST_KAFKA_BOOTSTRAP=localhost:9092 uv run --group flink pytest -m "flink or kafka"
+```
 
 Flink, the Kafka connector and the Avro jar are pinned together in `pyproject.toml`, `processing/environment.py` and `scripts/fetch_flink_jars.sh`. A test fails if the three disagree.
 

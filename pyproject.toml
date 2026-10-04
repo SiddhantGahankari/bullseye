@@ -42,6 +42,7 @@ python_functions = ["test_*"]
 addopts = "-ra -q"
 markers = [
     "flink: needs PyFlink and a JDK; skipped automatically when either is missing",
+    "kafka: needs a broker in BULLSEYE_TEST_KAFKA_BOOTSTRAP; skipped when unset",
 ]
 
 [tool.ruff]

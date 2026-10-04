@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from processing.settings import (
+    DEFAULT_CHECKPOINT_INTERVAL_MS,
     DEFAULT_CONSUMER_GROUP,
     DEFAULT_JARS_DIR,
     DEFAULT_PARALLELISM,
@@ -17,6 +18,7 @@ ENV_NAMES = (
     "KAFKA_MARKET_EVENTS_TOPIC",
     "FLINK_CONSUMER_GROUP",
     "FLINK_PARALLELISM",
+    "FLINK_CHECKPOINT_INTERVAL_MS",
     "FLINK_JARS_DIR",
 )
 
@@ -53,6 +55,7 @@ def test_defaults_apply_when_flink_variables_are_unset(tmp_path):
     assert settings.kafka_market_events_topic == "market-events"
     assert settings.consumer_group == DEFAULT_CONSUMER_GROUP
     assert settings.parallelism == DEFAULT_PARALLELISM
+    assert settings.checkpoint_interval_ms == DEFAULT_CHECKPOINT_INTERVAL_MS
     assert settings.jars_dir == DEFAULT_JARS_DIR
 
 
@@ -67,6 +70,7 @@ def test_reads_flink_overrides(tmp_path):
         tmp_path,
         FLINK_CONSUMER_GROUP="features-dev",
         FLINK_PARALLELISM="4",
+        FLINK_CHECKPOINT_INTERVAL_MS="2500",
         FLINK_JARS_DIR="/opt/flink/jars",
     )
 
@@ -74,6 +78,7 @@ def test_reads_flink_overrides(tmp_path):
 
     assert settings.consumer_group == "features-dev"
     assert settings.parallelism == 4
+    assert settings.checkpoint_interval_ms == 2500
     assert settings.jars_dir == Path("/opt/flink/jars")
 
 
@@ -102,7 +107,8 @@ def test_missing_kafka_variables_are_named(tmp_path):
     )
 
 
+@pytest.mark.parametrize("name", ["FLINK_PARALLELISM", "FLINK_CHECKPOINT_INTERVAL_MS"])
 @pytest.mark.parametrize("value", ["0", "-2", "two", "1.5"])
-def test_rejects_invalid_parallelism(tmp_path, value):
-    with pytest.raises(ValueError, match="FLINK_PARALLELISM"):
-        load_flink_settings(env_file=kafka_env(tmp_path, FLINK_PARALLELISM=value))
+def test_rejects_non_positive_integers(tmp_path, name, value):
+    with pytest.raises(ValueError, match=name):
+        load_flink_settings(env_file=kafka_env(tmp_path, **{name: value}))
