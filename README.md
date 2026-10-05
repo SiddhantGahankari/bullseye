@@ -226,6 +226,25 @@ Build records with `build_feature_record()`, which sets `available_at` to `compu
 
 Records are immutable and check their own fields: UTC timestamps, `available_at` not before `computed_at`, numeric or `None` values, and no feature named like a metadata field. A record computed before its `feature_timestamp` (exchange and local clocks disagreeing) is kept, but `is_clock_skewed()` reports it.
 
+## Point-in-time retrieval
+
+`features.pit` answers "what features could have been read for this symbol at this moment?", which is what training data needs to avoid look-ahead leakage. For each `PitRequest(symbol, as_of)` the answer is the newest record with `available_at <= as_of` and `feature_timestamp <= as_of`. A tie goes to the later `available_at`, so a recomputed value replaces the one it corrects. Feature versions are never mixed. Pass `max_staleness` to treat old values as missing.
+
+- `point_in_time_lookup(records, requests)` runs in memory and is the reference implementation.
+- `build_pit_query(table=..., requests=..., feature_names=...)` returns BigQuery SQL plus named parameters for the historical feature table, one row per request in request order. Table and feature names are checked against a strict pattern, because they can't be query parameters.
+
+```python
+from datetime import UTC, datetime
+from features.pit import PitRequest, build_pit_query
+
+query = build_pit_query(
+    table="my-project.features.market_microstructure",
+    requests=[PitRequest("AAPL", datetime(2026, 8, 31, 15, 0, tzinfo=UTC))],
+    feature_names=["vwap_1m", "spread_1m"],
+)
+# query.sql, and query.parameters["requests"] as ARRAY<STRUCT<symbol STRING, as_of TIMESTAMP>>
+```
+
 ## License
 
 This project is licensed under the terms specified in the [LICENSE](LICENSE) file.
