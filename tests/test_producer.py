@@ -107,6 +107,26 @@ class TestMarketEventProducer:
         assert config["enable.idempotence"] is True
         assert config["partitioner"] == RECORD_PARTITIONER
 
+    def test_tuning_overrides_batching_settings(self, monkeypatch):
+        monkeypatch.setattr(producer_module, "Producer", FakeProducer)
+
+        client = MarketEventProducer(
+            "b:9092", TOPIC, tuning={"linger.ms": 20, "compression.type": "lz4"}
+        )
+
+        assert client._producer.config["linger.ms"] == 20
+        assert client._producer.config["compression.type"] == "lz4"
+        assert client._producer.config["acks"] == "all"
+
+    @pytest.mark.parametrize(
+        "setting", ["acks", "enable.idempotence", "retries", "partitioner"]
+    )
+    def test_tuning_cannot_weaken_delivery_guarantees(self, monkeypatch, setting):
+        monkeypatch.setattr(producer_module, "Producer", FakeProducer)
+
+        with pytest.raises(ValueError, match=setting):
+            MarketEventProducer("b:9092", TOPIC, tuning={setting: "0"})
+
     def test_send_keys_by_symbol(self, fake_client):
         fake_client.send(TRADE)
 

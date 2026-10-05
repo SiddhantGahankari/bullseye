@@ -2,7 +2,7 @@
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Protocol
@@ -20,6 +20,10 @@ LINGER_MS = 5
 BATCH_SIZE_BYTES = 64 * 1024
 FULL_QUEUE_POLL_SECONDS = 0.1
 DEFAULT_FLUSH_TIMEOUT_SECONDS = 30.0
+
+# Batching settings callers may tune. Delivery guarantees (acks, idempotence,
+# retries, partitioner) are deliberately not on this list.
+TUNABLE_SETTINGS = frozenset({"linger.ms", "batch.size", "compression.type"})
 
 # Receives the undelivered record value and the reason it failed.
 DeliveryFailureCallback = Callable[[bytes, str], Any]
@@ -53,16 +57,37 @@ class JsonEventSerializer:
 class ReliableProducer:
     """Publishes records to one Kafka topic with no duplicates and no silent drops."""
 
-    def __init__(self, bootstrap_servers: str, topic: str) -> None:
+    def __init__(
+        self,
+        bootstrap_servers: str,
+        topic: str,
+        tuning: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Create the producer.
+
+        Args:
+            bootstrap_servers: Comma-separated Kafka broker addresses.
+            topic: Topic every record goes to.
+            tuning: Optional overrides for TUNABLE_SETTINGS, such as from the
+                throughput benchmark. Delivery guarantees cannot be overridden.
+
+        Raises:
+            ValueError: If tuning names a setting outside TUNABLE_SETTINGS.
+        """
+        tuning = dict(tuning or {})
+        unsupported = sorted(set(tuning) - TUNABLE_SETTINGS)
+        if unsupported:
+            raise ValueError(f"Cannot tune producer settings: {', '.join(unsupported)}")
         self._topic = topic
         self._producer = Producer(
             {
                 "bootstrap.servers": bootstrap_servers,
+                "linger.ms": LINGER_MS,
+                "batch.size": BATCH_SIZE_BYTES,
+                **tuning,
                 "acks": "all",
                 "enable.idempotence": True,
                 "retries": 2147483647,
-                "linger.ms": LINGER_MS,
-                "batch.size": BATCH_SIZE_BYTES,
                 "partitioner": RECORD_PARTITIONER,
             }
         )
@@ -121,8 +146,9 @@ class MarketEventProducer(ReliableProducer):
         topic: str,
         serializer: EventSerializer | None = None,
         on_delivery_failure: DeliveryFailureCallback | None = None,
+        tuning: Mapping[str, Any] | None = None,
     ) -> None:
-        super().__init__(bootstrap_servers, topic)
+        super().__init__(bootstrap_servers, topic, tuning=tuning)
         self._serializer = serializer or AvroEventSerializer()
         self._on_delivery_failure = on_delivery_failure
 

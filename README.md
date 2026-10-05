@@ -245,6 +245,28 @@ query = build_pit_query(
 # query.sql, and query.parameters["requests"] as ARRAY<STRUCT<symbol STRING, as_of TIMESTAMP>>
 ```
 
+## Benchmarks
+
+Both benchmarks print a summary and save a JSON result, which includes the git commit and machine, to `benchmarks/results/`. Commit the results you want to cite in the tracker. Pass `--no-save` for a quick check.
+
+**Ingestion (MOD-THR-INGEST).** Runs the real `AlpacaWebSocketClient`, including its reconnect logic, against a simulated feed of generated trades and quotes. It reports events/sec, error rate and ingestion latency (P50/P95/P99, from receiving a frame to the event callback). With `--disconnects`, it also reports reconnect time and how many messages were lost while disconnected (`--lost-batches` frames per drop). It needs no network:
+
+```bash
+uv run python -m benchmarks.ingest_load --events 50000 --rate 5000 --invalid-fraction 0.01
+uv run python -m benchmarks.ingest_load --events 50000 --disconnects 3 --lost-batches 2
+```
+
+Add `--kafka-bootstrap localhost:9092` to also publish every event through `MarketEventProducer`.
+
+**Kafka publication (MOD-THR-KAFKA).** Publishes symbol-keyed events, the same partitioning as production, for each `linger.ms` × `batch.size` combination. It records events/sec and publish latency (`produce()` to acknowledgement with `acks=all`), then names the fastest setting that delivered every event. It writes to its own `benchmark-market-events` topic:
+
+```bash
+uv run python -m benchmarks.kafka_throughput --bootstrap localhost:9092 \
+    --events 100000 --linger-ms 0,5,20 --batch-size 16384,65536,262144
+```
+
+The setting it finds can be passed to producers as `MarketEventProducer(..., tuning={"linger.ms": 5, "batch.size": 65536})`. `tuning` only accepts `linger.ms`, `batch.size` and `compression.type`, so it can't weaken the delivery guarantees.
+
 ## License
 
 This project is licensed under the terms specified in the [LICENSE](LICENSE) file.
