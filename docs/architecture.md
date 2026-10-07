@@ -1,0 +1,158 @@
+# Bullseye architecture and logical data model
+
+Bullseye turns live market data into low-latency, versioned features that can be served online and replayed point-in-time for training. This document covers the components, the data that flows between them, how time is handled, and where failures go.
+
+Status as of 05/11/26. Parts that are built are linked to their code. Parts that are planned are marked **planned**, and their designs are proposals for the module owners.
+
+## Components
+
+```mermaid
+flowchart LR
+    A[Alpaca WebSocket] -->|JSON trades and quotes| B[Ingestion<br/>normalize and validate]
+    B -->|Avro, key = symbol| K[(Kafka<br/>market-events)]
+    B -.->|invalid or undeliverable| D[(Kafka<br/>market-events-dlt)]
+    K --> F[Flink job<br/>decode, event time,<br/>per-symbol order]
+    F -.->|rejected / late| X[Side outputs]
+    F --> W[Windows and features<br/>planned]
+    W --> BQ[(BigQuery<br/>history, planned)]
+    W --> BT[(Bigtable<br/>online, planned)]
+    BQ --> PIT[Point-in-time retrieval]
+    BT --> API[Serving API<br/>planned]
+    API --> DASH[Dashboard<br/>planned]
+```
+
+| Component | Code | Status | Tracker module |
+| --- | --- | --- | --- |
+| Market data client | `ingestion/providers/alpaca.py` | Built | MOD-API-CLIENT |
+| Reconnect and retry | `ingestion/providers/recovery.py` | Built | MOD-API-RECOVERY |
+| Normalization and validation | `ingestion/normalization.py`, `ingestion/validation/` | Built | MOD-API-CLIENT, MOD-KAFKA-SCHEMA |
+| Avro schema and serializer | `streaming/schemas/`, `streaming/serialization.py` | Built | MOD-KAFKA-SCHEMA |
+| Producer, topics, partitioning | `streaming/producer.py`, `topics.py`, `partitioning.py` | Built | MOD-KAFKA-PRODUCER, MOD-KAFKA-PARTITION |
+| Dead-letter topic | `streaming/dead_letter.py` | Built | NFR-REL |
+| Flink source and decoding | `processing/source.py`, `decoding.py` | Built, runtime tests pending a JDK | MOD-FLINK-SOURCE |
+| Event time and per-symbol order | `processing/event_time.py`, `operators.py`, `job.py` | Built, runtime tests pending a JDK | MOD-FLINK-EVENTTIME |
+| Checkpoint tuning and late events | `processing/job.py` hooks | Planned | MOD-FLINK-RECOVERY |
+| Windows and feature math | `features/calculations/` | Planned | MOD-WINDOW-CALC, MOD-FEATURE-CALC |
+| Feature record | `features/registry/records.py` | Built | MOD-FEATURE-CALC |
+| Point-in-time retrieval | `features/pit.py` | Built, SQL not yet run on BigQuery | MOD-PIT |
+| Historical and online stores, sync | — | Planned | MOD-HISTORY-BQ, MOD-ONLINE-BT, MOD-SYNC |
+| Serving API, dashboard | — | Planned | MOD-SERVING-API, MOD-DASH |
+| Benchmarks | `benchmarks/` | Built | MOD-THR-INGEST, MOD-THR-KAFKA |
+
+## Ingestion
+
+`AlpacaWebSocketClient` connects, authenticates and subscribes, then turns each `t` (trade) and `q` (quote) message into a `TradeEvent` or `QuoteEvent`:
+
+1. **Normalize** (`ingestion/normalization.py`): canonical upper-case symbol, `Decimal` prices, UTC timestamps.
+2. **Validate** (`EventValidator`): positive trade price and size, non-negative quote prices and sizes, a non-empty symbol and provider, and a UTC `event_time`. Future timestamps are not checked yet, although the tracker's "implausible value rejection" case expects it. Quotes that are crossed, locked or one-sided pass validation, because real markets produce them. Consumers check `is_two_sided()`, `is_crossed()` and `is_locked()`.
+3. **Dispatch**: valid events go to `on_trade`/`on_quote`, and invalid ones to `on_invalid` with every reason they failed.
+
+When a connection drops, `run()` reconnects with exponential backoff and jitter (`RetryPolicy`), re-authenticates and resubscribes every remembered symbol. Rejected credentials are fatal. Rate limits (codes 406 and 429) are treated as connection failures and retried.
+
+## Kafka
+
+| Topic | Key | Value | Partitions |
+| --- | --- | --- | --- |
+| `market-events` | upper-case symbol | Avro `MarketEvent` v1 | 12 |
+| `market-events-dlt` | none | JSON: `raw_payload`, `reason`, `provider`, `failed_at` | 12 |
+
+- **Ordering:** records are keyed by symbol and partitioned with `murmur2_random`, the same hash the Java clients and Flink use. So each symbol stays on one partition, in publish order. Partition counts are never changed on an existing topic, because that would move symbols between partitions.
+- **Delivery:** the producer uses `acks=all`, idempotence and unlimited retries, and blocks rather than drops when its local queue is full. A record that still can't be delivered goes to `on_delivery_failure`, which is normally connected to the dead-letter publisher.
+- **Tuning:** `linger.ms`, `batch.size` and `compression.type` can be tuned per producer. Measured values come from `benchmarks/kafka_throughput.py`. Delivery settings can't be overridden.
+
+## Logical data model
+
+### Market event (Kafka record)
+
+Defined in `streaming/schemas/market_event.v1.avsc`. This is one flat record for trades and quotes, because Flink maps a flat record cleanly to table columns.
+
+| Field | Type | Trade | Quote | Meaning |
+| --- | --- | :-: | :-: | --- |
+| `schema_version` | int | ✓ | ✓ | Schema version the record was written with |
+| `event_id` | string (UUID) | ✓ | ✓ | Set at serialization; traces the event end to end |
+| `event_type` | string | `TRADE` | `QUOTE` | Which fields below are set |
+| `symbol` | string | ✓ | ✓ | Upper-case ticker; also the Kafka key |
+| `provider` | string | ✓ | ✓ | Data source, e.g. `alpaca` |
+| `event_time` | timestamp-micros (UTC) | ✓ | ✓ | Exchange time; drives all event-time processing |
+| `ingested_at` | timestamp-micros (UTC) | ✓ | ✓ | When Bullseye serialized it; used for latency |
+| `price` | decimal(18,8), nullable | ✓ | null | Trade price |
+| `size` | long, nullable | ✓ | null | Trade size |
+| `bid_price`, `ask_price` | decimal(18,8), nullable | null | ✓ | Top of book; 0 means that side is empty |
+| `bid_size`, `ask_size` | long, nullable | null | ✓ | Sizes at the top of book |
+
+**How the schema evolves:** never edit a published version. Add `market_event.vN.avsc`, bump `SCHEMA_VERSION`, and teach readers the new version first. Flink's `avro` format decodes with a schema derived from the table columns, so `processing/source.py` generates the columns from the schema file. A test fails if the schema and the event models drift apart.
+
+### Feature record
+
+Defined in `features/registry/records.py`. Every stored or served feature value is wrapped in one.
+
+| Field | Meaning |
+| --- | --- |
+| `symbol` | Upper-case ticker |
+| `feature_group`, `feature_version` | Which definitions produced the values; versions are never mixed |
+| `feature_timestamp` | The market moment described: the window end, in exchange time |
+| `computed_at` | When Bullseye computed the values (our clock) |
+| `available_at` | When the values became readable for serving (our clock) |
+| values | One column per feature; `None` where undefined, e.g. the spread of a one-sided quote |
+
+`to_row()` lays a record out as the six metadata columns followed by one column per feature. That is the row shape for both stores.
+
+**Proposed storage layouts (for MOD-HISTORY-BQ and MOD-ONLINE-BT):**
+
+- **BigQuery:** one table per feature group with the `to_row()` columns, partitioned by `DATE(feature_timestamp)` and clustered by `symbol, feature_version`. Rows are appended, never updated. A recomputed value is a new row with a later `available_at`.
+- **Bigtable:** row key `{symbol}#{feature_group}#v{feature_version}`, one column per feature, cell timestamp = `feature_timestamp`, and garbage collection keeping a few recent versions. The latest-value read is then a single-row lookup.
+
+## Time semantics
+
+Bullseye uses event time, the exchange `event_time`, so results don't depend on network delay or on when a job happens to run.
+
+```mermaid
+sequenceDiagram
+    participant Ex as Exchange
+    participant Ing as Ingestion
+    participant Fl as Flink
+    participant St as Online store
+    Ex->>Ing: event_time
+    Ing->>Fl: ingested_at (serialization)
+    Note over Fl: waits up to MAX_OUT_OF_ORDERNESS_MS<br/>for out-of-order events
+    Fl->>St: computed_at (window closes)
+    Note over St: available_at (write visible)
+```
+
+- **Watermarks** are generated in the Kafka source, so there is one per partition, `MAX_OUT_OF_ORDERNESS_MS` (2 s) behind the newest `rowtime`. A partition that is idle for `SOURCE_IDLE_TIMEOUT_MS` (5 s) stops holding the watermark back. Without that, the many partitions with no data would stall it whenever few symbols trade.
+- **Ordering:** `order_by_event_time()` keys events by symbol and releases each symbol's events in event-time order once the watermark passes them. The buffer lives in keyed state, so checkpoints include it.
+- **Lateness:** an event that arrives after the watermark has passed it goes to the `late` side output. What to do with it beyond that (allowed lateness, updating windows) belongs to MOD-FLINK-RECOVERY.
+- **Clock skew:** `feature_timestamp` is exchange time while `computed_at` is our clock. A record computed "before" the moment it describes is kept, but `is_clock_skewed()` reports it.
+
+Both time constants are placeholders until MOD-NFR-TARGETS sets the freshness budget. The out-of-orderness bound is the largest fixed delay in the pipeline, because each event waits that long before it is released.
+
+### Point-in-time retrieval
+
+For a request `(symbol, as_of)`, `features/pit.py` returns the newest record with `available_at <= as_of` and `feature_timestamp <= as_of`. A tie goes to the later `available_at`, so a recompute replaces the value it corrects. Filtering on `available_at` is what keeps training data free of look-ahead leakage: a row only ever sees values that had actually been readable at that moment. `point_in_time_lookup()` is the in-memory reference; `build_pit_query()` produces the equivalent BigQuery join.
+
+## Failure handling
+
+| Failure | Where it goes | Code |
+| --- | --- | --- |
+| Socket drop, rate limit | Reconnect with backoff, resubscribe | `ingestion/providers/alpaca.py` |
+| Rejected credentials | Fatal; `run()` raises | `ingestion/providers/alpaca.py` |
+| Malformed or invalid message | `on_invalid` → dead-letter topic | `ingestion/providers/alpaca.py`, `streaming/dead_letter.py` |
+| Event that can't be serialized (e.g. price precision) | `on_delivery_failure` as JSON → dead-letter topic | `streaming/producer.py` |
+| Kafka undeliverable after retries | `on_delivery_failure` → dead-letter topic | `streaming/producer.py` |
+| Dead letter itself undeliverable | Logged in full at `CRITICAL` | `streaming/dead_letter.py` |
+| Valid Avro but not a valid event | `rejected` side output, with `event_id` | `processing/decoding.py`, `operators.py` |
+| Event behind the watermark | `late` side output | `processing/operators.py` |
+| Flink task failure | Restart from checkpoint; offsets committed on checkpoint | `processing/job.py` (tuning planned in MOD-FLINK-RECOVERY) |
+
+Every `event_id` therefore ends up in exactly one place: the processed stream, the `rejected` output, the `late` output or the dead-letter topic. That is what the end-to-end traceability test checks.
+
+## Measuring performance
+
+| Metric | Source |
+| --- | --- |
+| Ingestion events/sec, error rate, P95/P99 ingest latency, reconnect time, loss on disconnect | `benchmarks/ingest_load.py` |
+| Kafka events/sec and publish latency per batching setting | `benchmarks/kafka_throughput.py` |
+| End-to-end latency | `ingested_at` → Flink output time (planned in MOD-PERF-TEST) |
+| Freshness | `available_at − feature_timestamp` per feature record |
+
+All benchmark results use `benchmarks/stats.py`, so result files share one format and record the git commit and machine.

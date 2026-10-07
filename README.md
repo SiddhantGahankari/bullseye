@@ -8,6 +8,8 @@ Bullseye is a low-latency stock-market feature pipeline designed for real-time m
 Market Data Provider → Kafka → Apache Flink → BigQuery / Bigtable → Serving API → Dashboard
 ```
 
+See [docs/architecture.md](docs/architecture.md) for the components, data model, time semantics and failure handling.
+
 ## Project Structure
 
 ```text
@@ -17,11 +19,17 @@ bullseye/
 │   ├── models/              # Normalized event data models (field types only)
 │   ├── providers/           # Provider clients, reconnect & retry policy
 │   └── validation/          # Business rules for events
-├── streaming/               # Kafka topics, partitioning & producer integration
+├── streaming/               # Kafka topics, partitioning, producer & Avro schema
+│   └── schemas/             # Versioned Avro schemas (market_event.v1.avsc)
+├── processing/              # Flink job: Kafka source, decoding, event time
 ├── features/                # Real-time feature pipeline components
 │   ├── calculations/        # Feature math (VWAP, volume, spread, etc.)
-│   └── registry/            # Feature registration & metadata definitions
-├── tests/                   # Unit, integration, and performance benchmarks
+│   ├── registry/            # Versioned feature records & metadata
+│   └── pit.py               # Point-in-time feature retrieval
+├── benchmarks/              # Ingestion & Kafka throughput benchmarks
+├── scripts/                 # Helper scripts (Flink connector jar download)
+├── docs/                    # Architecture & logical data model
+├── tests/                   # Unit and integration tests
 ├── .env.example             # Template for local settings
 ├── pyproject.toml           # Project packaging & tool configuration
 └── uv.lock                  # Locked dependency versions
