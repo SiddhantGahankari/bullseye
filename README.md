@@ -21,9 +21,9 @@ bullseye/
 │   └── validation/          # Business rules for events
 ├── streaming/               # Kafka topics, partitioning, producer & Avro schema
 │   └── schemas/             # Versioned Avro schemas (market_event.v1.avsc)
-├── processing/              # Flink job: Kafka source, decoding, event time
+├── processing/              # Flink job: Kafka source, decoding, event time, windows
 ├── features/                # Real-time feature pipeline components
-│   ├── calculations/        # Feature math (VWAP, volume, spread, etc.)
+│   ├── calculations/        # Window aggregates and feature math (VWAP, volume, spread, etc.)
 │   ├── registry/            # Versioned feature records & metadata
 │   └── pit.py               # Point-in-time feature retrieval
 ├── benchmarks/              # Ingestion & Kafka throughput benchmarks
@@ -197,7 +197,7 @@ The job reads its settings with `load_flink_settings()`, separately from `load_s
 | `FLINK_CHECKPOINT_INTERVAL_MS` | `10000` | Checkpoint interval, which is also how often Kafka offsets are committed |
 | `FLINK_JARS_DIR` | `jars` | Folder with the connector jars, relative to the project root |
 
-Run the job with `uv run --group flink python -m processing.job`. For now it prints each decoded event.
+Run the job with `uv run --group flink python -m processing.job`. For now it prints each decoded event and window result.
 
 The source table's columns are generated from `market_event.v1.avsc`, because Flink's `avro` format decodes records with a schema derived from the columns rather than from the schema file. On first start the job reads from the earliest offset. After that it resumes from the offsets its consumer group committed at the last checkpoint.
 
@@ -210,6 +210,12 @@ Events are timed by their exchange `event_time`, not by when they arrive. The so
 `order_by_event_time()` keys events by symbol, using the same key as the Kafka records, and emits each symbol's events in event-time order once the watermark passes them. Events are buffered in keyed state, so checkpoints include them. An event that arrives after the watermark has passed it goes to a separate `late` stream.
 
 Both values are starting points until MOD-NFR-TARGETS sets the freshness budget. The out-of-orderness bound adds directly to latency, because each event waits that long for stragglers.
+
+### Windows
+
+`compute_window_aggregates()` turns each symbol's events into a `WindowResult` per event-time window, using a `WindowSpec` from `features/calculations/windows.py`. The job runs `TUMBLING_1M` and `SLIDING_5M_1M`, both starting values. Each result holds the trade count, volume, notional, open, high, low and close prices, the quote count and the last quote. Feature calculations build on these, for example VWAP as `notional / volume`.
+
+A window fires when the watermark passes its end. It then accepts events for another 5 s (`ALLOWED_LATENESS_MS`), and each one emits a corrected result that replaces the earlier one for that symbol and window. An event too late for every window it belongs to goes to a separate stream.
 
 Tests marked `flink` need PyFlink and a JDK, and tests marked `kafka` also need a broker. Both skip automatically, so `uv run pytest` passes either way. To run them against the local Kafka:
 

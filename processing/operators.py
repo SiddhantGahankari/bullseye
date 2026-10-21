@@ -3,13 +3,24 @@
 from pyflink.common import Row, Types
 from pyflink.common.watermark_strategy import TimestampAssigner
 from pyflink.datastream import KeyedProcessFunction, OutputTag, ProcessFunction
+from pyflink.datastream.functions import AggregateFunction, ProcessWindowFunction
 from pyflink.datastream.state import MapStateDescriptor
 
+from features.calculations.windows import (
+    WindowAggregate,
+    WindowSpec,
+    add_event,
+    build_window_result,
+    merge_aggregates,
+)
 from processing.decoding import RejectedRow, decode_row
 from processing.event_time import event_time_millis, is_late
 
 REJECTED_TAG = OutputTag("rejected-market-events", Types.PICKLED_BYTE_ARRAY())
 LATE_TAG = OutputTag("late-market-events", Types.PICKLED_BYTE_ARRAY())
+TOO_LATE_FOR_WINDOW_TAG = OutputTag(
+    "too-late-for-window-market-events", Types.PICKLED_BYTE_ARRAY()
+)
 
 
 class DecodeMarketEvents(ProcessFunction):
@@ -62,3 +73,41 @@ class EventTimeSorter(KeyedProcessFunction):
         if pending:
             self._buffer.remove(timestamp)
             yield from pending
+
+
+class MarketEventAggregate(AggregateFunction):
+    """Folds a window's MarketEventEnvelopes into a WindowAggregate as they arrive.
+
+    Keeping one small aggregate per window, rather than every event, is what makes
+    overlapping sliding windows affordable.
+    """
+
+    def create_accumulator(self) -> WindowAggregate:
+        return WindowAggregate()
+
+    def add(self, value, accumulator: WindowAggregate) -> WindowAggregate:
+        return add_event(accumulator, value.event)
+
+    def get_result(self, accumulator: WindowAggregate) -> WindowAggregate:
+        return accumulator
+
+    def merge(self, acc_a: WindowAggregate, acc_b: WindowAggregate) -> WindowAggregate:
+        return merge_aggregates(earlier=acc_a, later=acc_b)
+
+
+class EmitWindowResult(ProcessWindowFunction):
+    """Labels a window's aggregate with its symbol and bounds as a WindowResult."""
+
+    def __init__(self, spec: WindowSpec) -> None:
+        self._spec = spec
+
+    def process(self, key: str, context: ProcessWindowFunction.Context, elements):
+        window = context.window()
+        for aggregate in elements:
+            yield build_window_result(
+                symbol=key,
+                spec=self._spec,
+                start_ms=window.start,
+                end_ms=window.end,
+                aggregate=aggregate,
+            )

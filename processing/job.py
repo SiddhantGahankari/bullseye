@@ -1,13 +1,19 @@
-"""Bullseye Flink job: reads market events from Kafka, decodes them and orders
-each symbol's events by event time.
+"""Bullseye Flink job: reads market events from Kafka, decodes them, orders each
+symbol's events by event time and aggregates them over event-time windows.
 
 Run with ``uv run --group flink python -m processing.job``. Later modules add
-event time, windows and feature sinks onto build_market_event_stream's output.
+feature calculations and sinks onto compute_window_aggregates's output.
 """
 
 import logging
 from typing import TYPE_CHECKING
 
+from features.calculations.windows import (
+    ALLOWED_LATENESS_MS,
+    SLIDING_5M_1M,
+    TUMBLING_1M,
+    WindowSpec,
+)
 from processing.environment import create_environment
 from processing.event_time import SOURCE_IDLE_TIMEOUT_MS, symbol_key
 from processing.settings import FlinkSettings, load_flink_settings
@@ -85,6 +91,67 @@ def order_by_event_time(events: "DataStream") -> tuple["DataStream", "DataStream
     return ordered, ordered.get_side_output(LATE_TAG)
 
 
+def build_window_assigner(spec: WindowSpec):
+    """Return the Flink event-time window assigner for a WindowSpec."""
+    from pyflink.common import Time
+    from pyflink.datastream.window import (
+        SlidingEventTimeWindows,
+        TumblingEventTimeWindows,
+    )
+
+    size = Time.milliseconds(spec.size_ms)
+    if spec.is_tumbling():
+        return TumblingEventTimeWindows.of(size)
+    return SlidingEventTimeWindows.of(size, Time.milliseconds(spec.slide_ms))
+
+
+def compute_window_aggregates(
+    events: "DataStream",
+    spec: WindowSpec,
+    *,
+    allowed_lateness_ms: int = ALLOWED_LATENESS_MS,
+) -> tuple["DataStream", "DataStream"]:
+    """Aggregate each symbol's events over event-time windows.
+
+    Windows take events as build_market_event_stream returns them, not from
+    order_by_event_time, because the sorter diverts anything behind the watermark
+    and windows must still see events within the allowed lateness. Aggregates do
+    not depend on arrival order, so they need no sorted input.
+
+    Args:
+        events: MarketEventEnvelopes carrying event-time timestamps and watermarks.
+        spec: The window's shape.
+        allowed_lateness_ms: How long after the watermark passes a window's end it
+            still accepts events. Each one emits a corrected WindowResult.
+
+    Returns:
+        A stream of WindowResult, and a stream of events too late for every window
+        they belong to.
+    """
+    from pyflink.common import Types
+
+    from processing.operators import (
+        TOO_LATE_FOR_WINDOW_TAG,
+        EmitWindowResult,
+        MarketEventAggregate,
+    )
+
+    results = (
+        events.key_by(symbol_key, key_type=Types.STRING())
+        .window(build_window_assigner(spec))
+        .allowed_lateness(allowed_lateness_ms)
+        .side_output_late_data(TOO_LATE_FOR_WINDOW_TAG)
+        .aggregate(
+            MarketEventAggregate(),
+            window_function=EmitWindowResult(spec),
+            accumulator_type=Types.PICKLED_BYTE_ARRAY(),
+            output_type=Types.PICKLED_BYTE_ARRAY(),
+        )
+        .name(f"window-{spec.name}")
+    )
+    return results, results.get_side_output(TOO_LATE_FOR_WINDOW_TAG)
+
+
 def main() -> None:
     """Run the job against the brokers in the environment or .env file."""
     logging.basicConfig(level=logging.INFO)
@@ -97,6 +164,10 @@ def main() -> None:
     ordered.map(repr).print()
     late.map(lambda envelope: f"LATE {envelope!r}").print()
     rejected.map(lambda row: f"REJECTED {row!r}").print()
+    for spec in (TUMBLING_1M, SLIDING_5M_1M):
+        results, too_late = compute_window_aggregates(events, spec)
+        results.map(repr).print()
+        too_late.map(lambda envelope: f"TOO_LATE {envelope!r}").print()
     env.execute(JOB_NAME)
 
 

@@ -13,9 +13,10 @@ flowchart LR
     B -.->|invalid or undeliverable| D[(Kafka<br/>market-events-dlt)]
     K --> F[Flink job<br/>decode, event time,<br/>per-symbol order]
     F -.->|rejected / late| X[Side outputs]
-    F --> W[Windows and features<br/>planned]
-    W --> BQ[(BigQuery<br/>history, planned)]
-    W --> BT[(Bigtable<br/>online, planned)]
+    F --> W[Window aggregates]
+    W --> FC[Features<br/>planned]
+    FC --> BQ[(BigQuery<br/>history, planned)]
+    FC --> BT[(Bigtable<br/>online, planned)]
     BQ --> PIT[Point-in-time retrieval]
     BT --> API[Serving API<br/>planned]
     API --> DASH[Dashboard<br/>planned]
@@ -32,7 +33,8 @@ flowchart LR
 | Flink source and decoding | `processing/source.py`, `decoding.py` | Built, runtime tests pending a JDK | MOD-FLINK-SOURCE |
 | Event time and per-symbol order | `processing/event_time.py`, `operators.py`, `job.py` | Built, runtime tests pending a JDK | MOD-FLINK-EVENTTIME |
 | Checkpoint tuning and late events | `processing/job.py` hooks | Planned | MOD-FLINK-RECOVERY |
-| Windows and feature math | `features/calculations/` | Planned | MOD-WINDOW-CALC, MOD-FEATURE-CALC |
+| Window aggregates | `features/calculations/windows.py`, `processing/operators.py`, `job.py` | Built, runtime tests pending a JDK | MOD-WINDOW-CALC |
+| Feature math | `features/calculations/` | Planned | MOD-FEATURE-CALC |
 | Feature record | `features/registry/records.py` | Built | MOD-FEATURE-CALC |
 | Point-in-time retrieval | `features/pit.py` | Built, SQL not yet run on BigQuery | MOD-PIT |
 | Historical and online stores, sync | — | Planned | MOD-HISTORY-BQ, MOD-ONLINE-BT, MOD-SYNC |
@@ -121,10 +123,11 @@ sequenceDiagram
 
 - **Watermarks** are generated in the Kafka source, so there is one per partition, `MAX_OUT_OF_ORDERNESS_MS` (2 s) behind the newest `rowtime`. A partition that is idle for `SOURCE_IDLE_TIMEOUT_MS` (5 s) stops holding the watermark back. Without that, the many partitions with no data would stall it whenever few symbols trade.
 - **Ordering:** `order_by_event_time()` keys events by symbol and releases each symbol's events in event-time order once the watermark passes them. The buffer lives in keyed state, so checkpoints include it.
-- **Lateness:** an event that arrives after the watermark has passed it goes to the `late` side output. What to do with it beyond that (allowed lateness, updating windows) belongs to MOD-FLINK-RECOVERY.
+- **Windows:** `compute_window_aggregates()` keeps one `WindowAggregate` per symbol and window: trade count, volume, notional, open, high, low, close, quote count and the last quote. It starts with `TUMBLING_1M` and `SLIDING_5M_1M`. A window with no events for a symbol emits nothing.
+- **Lateness:** the sorter sends an event behind the watermark to its `late` side output, but windows read the decoded stream and can still use that event. A window accepts events for `ALLOWED_LATENESS_MS` (5 s) after it first fires, and each one emits a corrected `WindowResult` that replaces the earlier result for that window. An event too late for every window it belongs to goes to the window's `too_late` side output. What else happens to such events, and checkpoint tuning, belong to MOD-FLINK-RECOVERY.
 - **Clock skew:** `feature_timestamp` is exchange time while `computed_at` is our clock. A record computed "before" the moment it describes is kept, but `is_clock_skewed()` reports it.
 
-Both time constants are placeholders until MOD-NFR-TARGETS sets the freshness budget. The out-of-orderness bound is the largest fixed delay in the pipeline, because each event waits that long before it is released.
+These time constants and window sizes are placeholders until MOD-NFR-TARGETS sets the freshness budget. The out-of-orderness bound is the largest fixed delay in the pipeline, because each event waits that long before it is released.
 
 ### Point-in-time retrieval
 
@@ -141,10 +144,11 @@ For a request `(symbol, as_of)`, `features/pit.py` returns the newest record wit
 | Kafka undeliverable after retries | `on_delivery_failure` → dead-letter topic | `streaming/producer.py` |
 | Dead letter itself undeliverable | Logged in full at `CRITICAL` | `streaming/dead_letter.py` |
 | Valid Avro but not a valid event | `rejected` side output, with `event_id` | `processing/decoding.py`, `operators.py` |
-| Event behind the watermark | `late` side output | `processing/operators.py` |
+| Event behind the watermark | `late` side output of the sorter; windows can still use it | `processing/operators.py` |
+| Event too late for all its windows | `too_late` side output | `processing/job.py` |
 | Flink task failure | Restart from checkpoint; offsets committed on checkpoint | `processing/job.py` (tuning planned in MOD-FLINK-RECOVERY) |
 
-Every `event_id` therefore ends up in exactly one place: the processed stream, the `rejected` output, the `late` output or the dead-letter topic. That is what the end-to-end traceability test checks.
+Every `event_id` therefore ends up in exactly one place: the processed stream, the `rejected` output, the `late` output or the dead-letter topic. That is what the end-to-end traceability test checks. This holds for the sorter's output. Windows are a separate consumer of the decoded stream, so an event reported as `late` by the sorter can still be counted in a window.
 
 ## Measuring performance
 
