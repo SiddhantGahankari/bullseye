@@ -25,10 +25,14 @@ dev = [
 flink = [
     "apache-flink==2.2.1",
 ]
+# Optional: `uv sync --group bigquery`. Only the history store needs it.
+bigquery = [
+    "google-cloud-bigquery>=3.30",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["config*", "ingestion*", "streaming*", "features*", "processing*"]
+include = ["config*", "ingestion*", "streaming*", "features*", "processing*", "storage*"]
 exclude = ["tests*"]
 
 [tool.setuptools.package-data]
