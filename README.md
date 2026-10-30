@@ -26,6 +26,7 @@ bullseye/
 │   ├── calculations/        # Window aggregates and feature math (VWAP, volume, spread, etc.)
 │   ├── registry/            # Versioned feature records & metadata
 │   └── pit.py               # Point-in-time feature retrieval
+├── storage/                 # BigQuery tables and history store
 ├── benchmarks/              # Ingestion & Kafka throughput benchmarks
 ├── scripts/                 # Helper scripts (Flink connector jar download)
 ├── docs/                    # Architecture & logical data model
@@ -239,6 +240,30 @@ Every computed feature value is wrapped in a `FeatureRecord` (`features/registry
 Build records with `build_feature_record()`, which sets `available_at` to `computed_at`. The stage that writes the online store moves it forward with `with_available_at()` once the write is visible. `to_row()` flattens a record into metadata columns followed by one column per feature.
 
 Records are immutable and check their own fields: UTC timestamps, `available_at` not before `computed_at`, numeric or `None` values, and no feature named like a metadata field. A record computed before its `feature_timestamp` (exchange and local clocks disagreeing) is kept, but `is_clock_skewed()` reports it.
+
+## Historical storage
+
+`storage/` keeps raw events and feature records in BigQuery. It uses `google-cloud-bigquery`, an optional dependency group, so install it with `uv sync --group bigquery`. Create the dataset first, then set these variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `BIGQUERY_PROJECT` | Google Cloud project that holds the dataset |
+| `BIGQUERY_DATASET` | Dataset that holds the tables |
+
+Credentials come from Application Default Credentials (`gcloud auth application-default login` on a laptop), so no key goes in `.env`.
+
+```python
+settings = load_bigquery_settings()
+store = BigQueryHistoryStore(create_bigquery_client(settings), settings)
+store.ensure_raw_events_table()
+store.ensure_feature_table("market_microstructure", [FeatureColumn("vwap", "BIGNUMERIC")])
+store.write_raw_events(envelopes)
+store.write_features("market_microstructure", records)
+```
+
+Tables are append-only and partitioned by day. Retried writes reuse their row IDs, so BigQuery can drop the duplicates, but it only does so on a best-effort basis for about a minute. Point-in-time retrieval reads the feature tables by passing `table_path(...)` to `build_pit_query()`.
+
+The Flink job does not call the store yet; MOD-SYNC connects it.
 
 ## Point-in-time retrieval
 

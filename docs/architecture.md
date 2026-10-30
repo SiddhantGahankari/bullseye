@@ -15,7 +15,7 @@ flowchart LR
     F -.->|rejected / late| X[Side outputs]
     F --> W[Window aggregates]
     W --> FC[Features<br/>planned]
-    FC --> BQ[(BigQuery<br/>history, planned)]
+    FC --> BQ[(BigQuery<br/>history)]
     FC --> BT[(Bigtable<br/>online, planned)]
     BQ --> PIT[Point-in-time retrieval]
     BT --> API[Serving API<br/>planned]
@@ -37,7 +37,8 @@ flowchart LR
 | Feature math | `features/calculations/` | Planned | MOD-FEATURE-CALC |
 | Feature record | `features/registry/records.py` | Built | MOD-FEATURE-CALC |
 | Point-in-time retrieval | `features/pit.py` | Built, SQL not yet run on BigQuery | MOD-PIT |
-| Historical and online stores, sync | — | Planned | MOD-HISTORY-BQ, MOD-ONLINE-BT, MOD-SYNC |
+| Historical store | `storage/bigquery_tables.py`, `bigquery_store.py` | Built, not yet run on BigQuery or called by the job | MOD-HISTORY-BQ |
+| Online store, sync | — | Planned | MOD-ONLINE-BT, MOD-SYNC |
 | Serving API, dashboard | — | Planned | MOD-SERVING-API, MOD-DASH |
 | Benchmarks | `benchmarks/` | Built | MOD-THR-INGEST, MOD-THR-KAFKA |
 
@@ -99,10 +100,11 @@ Defined in `features/registry/records.py`. Every stored or served feature value 
 
 `to_row()` lays a record out as the six metadata columns followed by one column per feature. That is the row shape for both stores.
 
-**Proposed storage layouts (for MOD-HISTORY-BQ and MOD-ONLINE-BT):**
+**Storage layouts:**
 
-- **BigQuery:** one table per feature group with the `to_row()` columns, partitioned by `DATE(feature_timestamp)` and clustered by `symbol, feature_version`. Rows are appended, never updated. A recomputed value is a new row with a later `available_at`.
-- **Bigtable:** row key `{symbol}#{feature_group}#v{feature_version}`, one column per feature, cell timestamp = `feature_timestamp`, and garbage collection keeping a few recent versions. The latest-value read is then a single-row lookup.
+- **BigQuery features (`storage/bigquery_tables.py`):** one table per feature group with the `to_row()` columns, partitioned by `DATE(feature_timestamp)` and clustered by `symbol, feature_version`. Rows are appended, never updated. A recomputed value is a new row with a later `available_at`. A feature column is `INT64`, `FLOAT64` or `BIGNUMERIC`, because a calculated `Decimal` can have more decimal places than `NUMERIC` holds.
+- **BigQuery raw events (`storage/bigquery_tables.py`):** one `market_events` table whose columns are generated from the Avro schema, partitioned by `DATE(event_time)` and clustered by `symbol, event_type`. Prices are `NUMERIC`, which holds `decimal(18,8)` exactly.
+- **Bigtable (proposed, for MOD-ONLINE-BT):** row key `{symbol}#{feature_group}#v{feature_version}`, one column per feature, cell timestamp = `feature_timestamp`, and garbage collection keeping a few recent versions. The latest-value read is then a single-row lookup.
 
 ## Time semantics
 
@@ -146,6 +148,7 @@ For a request `(symbol, as_of)`, `features/pit.py` returns the newest record wit
 | Valid Avro but not a valid event | `rejected` side output, with `event_id` | `processing/decoding.py`, `operators.py` |
 | Event behind the watermark | `late` side output of the sorter; windows can still use it | `processing/operators.py` |
 | Event too late for all its windows | `too_late` side output | `processing/job.py` |
+| BigQuery refuses a batch | `BigQueryInsertError`; earlier batches stay written, and a retry reuses the row IDs | `storage/bigquery_store.py` |
 | Flink task failure | Restart from checkpoint; offsets committed on checkpoint | `processing/job.py` (tuning planned in MOD-FLINK-RECOVERY) |
 
 Every `event_id` therefore ends up in exactly one place: the processed stream, the `rejected` output, the `late` output or the dead-letter topic. That is what the end-to-end traceability test checks. This holds for the sorter's output. Windows are a separate consumer of the decoded stream, so an event reported as `late` by the sorter can still be counted in a window.
