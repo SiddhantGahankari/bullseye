@@ -29,6 +29,10 @@ flink = [
 bigquery = [
     "google-cloud-bigquery>=3.30",
 ]
+# Optional: `uv sync --group bigtable`. Only the online store needs it.
+bigtable = [
+    "google-cloud-bigtable>=2.30",
+]
 # Optional: `uv sync --group secrets`. Only deployed services need it.
 secrets = [
     "google-cloud-secret-manager>=2.20",
