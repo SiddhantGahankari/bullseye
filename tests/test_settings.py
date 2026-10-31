@@ -1,10 +1,13 @@
 """Tests for the environment-backed settings loader."""
 
+import sys
 from dataclasses import FrozenInstanceError, fields
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from config.secrets import read_secret_manager
 from config.settings import DEFAULT_ENV_FILE, Settings, load_settings
 
 ENV_NAMES = [setting.name.upper() for setting in fields(Settings)]
@@ -15,7 +18,7 @@ EXAMPLE_ENV_FILE = PROJECT_ROOT / ".env.example"
 @pytest.fixture(autouse=True)
 def clear_settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the developer's shell variables out of every test."""
-    for name in ENV_NAMES:
+    for name in [*ENV_NAMES, "SECRET_MANAGER_PROJECT"]:
         monkeypatch.delenv(name, raising=False)
 
 
@@ -106,3 +109,93 @@ class TestLoadSettings:
         assert str(exc_info.value) == (
             "Missing required settings: ALPACA_API_KEY, ALPACA_API_SECRET"
         )
+
+
+class TestSecretManagerCredentials:
+    """Tests for reading the Alpaca credentials from Secret Manager."""
+
+    @staticmethod
+    def fake_reader(project: str, secret_id: str) -> str:
+        return f"{project}/{secret_id}"
+
+    def test_credentials_come_from_the_named_project(
+        self, env_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SECRET_MANAGER_PROJECT", " my-project ")
+
+        settings = load_settings(env_file=env_file, secret_reader=self.fake_reader)
+
+        assert settings.alpaca_api_key == "my-project/alpaca-api-key"
+        assert settings.alpaca_api_secret == "my-project/alpaca-api-secret"
+
+    def test_other_settings_still_come_from_the_environment(
+        self, env_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SECRET_MANAGER_PROJECT", "my-project")
+
+        settings = load_settings(env_file=env_file, secret_reader=self.fake_reader)
+
+        assert settings.alpaca_feed_url == "file-alpaca_feed_url"
+
+    def test_no_env_credentials_are_needed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SECRET_MANAGER_PROJECT", "my-project")
+
+        settings = load_settings(
+            env_file=EXAMPLE_ENV_FILE, secret_reader=self.fake_reader
+        )
+
+        assert settings.alpaca_api_key == "my-project/alpaca-api-key"
+
+    @pytest.mark.parametrize("project", [None, "", "   "])
+    def test_without_a_project_secret_manager_is_not_called(
+        self, env_file: Path, monkeypatch: pytest.MonkeyPatch, project: str | None
+    ) -> None:
+        if project is not None:
+            monkeypatch.setenv("SECRET_MANAGER_PROJECT", project)
+
+        def fail(_project: str, _secret_id: str) -> str:
+            raise AssertionError("Secret Manager must not be called")
+
+        settings = load_settings(env_file=env_file, secret_reader=fail)
+
+        assert settings.alpaca_api_key == "file-alpaca_api_key"
+
+    def test_an_empty_secret_is_reported_without_its_project(
+        self, env_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SECRET_MANAGER_PROJECT", "my-project")
+
+        with pytest.raises(ValueError, match="ALPACA_API_KEY"):
+            load_settings(env_file=env_file, secret_reader=lambda _p, _s: "")
+
+    def test_repr_hides_secret_manager_values(
+        self, env_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SECRET_MANAGER_PROJECT", "my-project")
+
+        settings = load_settings(env_file=env_file, secret_reader=self.fake_reader)
+
+        assert "alpaca-api-key" not in repr(settings)
+        assert "alpaca-api-secret" not in repr(settings)
+
+
+def test_read_secret_manager_asks_for_the_latest_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested = []
+
+    class FakeClient:
+        def access_secret_version(self, *, name: str) -> SimpleNamespace:
+            requested.append(name)
+            return SimpleNamespace(payload=SimpleNamespace(data=b" value\n"))
+
+    module = ModuleType("google.cloud.secretmanager")
+    module.SecretManagerServiceClient = FakeClient
+    monkeypatch.setitem(sys.modules, "google.cloud.secretmanager", module)
+    monkeypatch.setitem(sys.modules, "google", ModuleType("google"))
+    monkeypatch.setitem(sys.modules, "google.cloud", ModuleType("google.cloud"))
+
+    assert read_secret_manager("my-project", "alpaca-api-key") == "value"
+    assert requested == ["projects/my-project/secrets/alpaca-api-key/versions/latest"]
