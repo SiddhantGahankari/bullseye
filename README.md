@@ -26,7 +26,7 @@ bullseye/
 │   ├── calculations/        # Window aggregates and feature math (VWAP, volume, spread, etc.)
 │   ├── registry/            # Versioned feature records & metadata
 │   └── pit.py               # Point-in-time feature retrieval
-├── storage/                 # BigQuery tables and history store
+├── storage/                 # BigQuery history store and Bigtable online store
 ├── infra/terraform/         # Service accounts, roles, secrets and data stores
 ├── benchmarks/              # Ingestion & Kafka throughput benchmarks
 ├── scripts/                 # Helper scripts (Flink connector jar download)
@@ -265,6 +265,18 @@ store.write_features("market_microstructure", records)
 Tables are append-only and partitioned by day. Retried writes reuse their row IDs, so BigQuery can drop the duplicates, but it only does so on a best-effort basis for about a minute. Point-in-time retrieval reads the feature tables by passing `table_path(...)` to `build_pit_query()`.
 
 The Flink job does not call the store yet; MOD-SYNC connects it.
+
+## Online storage
+
+`OnlineFeatureStore` (`storage/bigtable_store.py`) keeps each symbol's latest features in Bigtable for serving. Install its client with `uv sync --group bigtable`, and set `BIGTABLE_PROJECT`, `BIGTABLE_INSTANCE` and `BIGTABLE_TABLE`. Terraform creates the instance and table, because the services' roles can't.
+
+```python
+store = create_online_store(load_bigtable_settings())
+written = store.write(records)
+latest = store.read_latest("AAPL")
+```
+
+`write()` returns the records with `available_at` set to when Bigtable confirmed them. Those are the records to store in history, so that point-in-time retrieval never sees a value before it could have been read. Retrying a write is safe. The Flink job does not call the store yet; MOD-SYNC connects it.
 
 ## Access and secrets
 

@@ -16,7 +16,7 @@ flowchart LR
     F --> W[Window aggregates]
     W --> FC[Features<br/>planned]
     FC --> BQ[(BigQuery<br/>history)]
-    FC --> BT[(Bigtable<br/>online, planned)]
+    FC --> BT[(Bigtable<br/>online)]
     BQ --> PIT[Point-in-time retrieval]
     BT --> API[Serving API<br/>planned]
     API --> DASH[Dashboard<br/>planned]
@@ -38,7 +38,8 @@ flowchart LR
 | Feature record | `features/registry/records.py` | Built | MOD-FEATURE-CALC |
 | Point-in-time retrieval | `features/pit.py` | Built, SQL not yet run on BigQuery | MOD-PIT |
 | Historical store | `storage/bigquery_tables.py`, `bigquery_store.py` | Built, not yet run on BigQuery or called by the job | MOD-HISTORY-BQ |
-| Online store, sync | — | Planned | MOD-ONLINE-BT, MOD-SYNC |
+| Online store | `storage/bigtable_rows.py`, `bigtable_store.py` | Built, not yet run on Bigtable or called by the job | MOD-ONLINE-BT |
+| Sync | — | Planned | MOD-SYNC |
 | Secrets and service permissions | `config/secrets.py`, `infra/terraform/` | Built, not yet applied to a project | MOD-ACCESS |
 | Serving API, dashboard | — | Planned | MOD-SERVING-API, MOD-DASH |
 | Benchmarks | `benchmarks/` | Built | MOD-THR-INGEST, MOD-THR-KAFKA |
@@ -105,7 +106,8 @@ Defined in `features/registry/records.py`. Every stored or served feature value 
 
 - **BigQuery features (`storage/bigquery_tables.py`):** one table per feature group with the `to_row()` columns, partitioned by `DATE(feature_timestamp)` and clustered by `symbol, feature_version`. Rows are appended, never updated. A recomputed value is a new row with a later `available_at`. A feature column is `INT64`, `FLOAT64` or `BIGNUMERIC`, because a calculated `Decimal` can have more decimal places than `NUMERIC` holds.
 - **BigQuery raw events (`storage/bigquery_tables.py`):** one `market_events` table whose columns are generated from the Avro schema, partitioned by `DATE(event_time)` and clustered by `symbol, event_type`. Prices are `NUMERIC`, which holds `decimal(18,8)` exactly.
-- **Bigtable (proposed, for MOD-ONLINE-BT):** row key `{symbol}#{feature_group}#v{feature_version}`, one column per feature, cell timestamp = `feature_timestamp`, and garbage collection keeping a few recent versions. The latest-value read is then a single-row lookup.
+- **Bigtable (`storage/bigtable_rows.py`):** row key `{symbol}#{feature_group}#v{feature_version}`, one column per feature in family `f`, the three timestamps in family `m`, cell timestamp = `feature_timestamp`, and garbage collection keeping 3 versions. The latest-value read is then a single-row lookup. A late correction to an old window can't replace a newer value, because its cells are older, while a recompute of the same window replaces the earlier value. An undefined feature is stored explicitly, and a read uses only cells at the newest timestamp, so one record's values are never mixed with another's.
+- **`available_at`:** a row can't hold the moment it became visible, so the online value is when the write was sent. `OnlineFeatureStore.write()` returns records stamped with when Bigtable confirmed the write, and those are what history must store.
 
 ## Time semantics
 
@@ -150,6 +152,7 @@ For a request `(symbol, as_of)`, `features/pit.py` returns the newest record wit
 | Event behind the watermark | `late` side output of the sorter; windows can still use it | `processing/operators.py` |
 | Event too late for all its windows | `too_late` side output | `processing/job.py` |
 | BigQuery refuses a batch | `BigQueryInsertError`; earlier batches stay written, and a retry reuses the row IDs | `storage/bigquery_store.py` |
+| Bigtable refuses a row | `BigtableWriteError` lists failed and written records; a retry replaces the same cells | `storage/bigtable_store.py` |
 | Flink task failure | Restart from checkpoint; offsets committed on checkpoint | `processing/job.py` (tuning planned in MOD-FLINK-RECOVERY) |
 
 Every `event_id` therefore ends up in exactly one place: the processed stream, the `rejected` output, the `late` output or the dead-letter topic. That is what the end-to-end traceability test checks. This holds for the sorter's output. Windows are a separate consumer of the decoded stream, so an event reported as `late` by the sorter can still be counted in a window.

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from config.secrets import ALPACA_SECRET_IDS
+from storage.bigtable_rows import FEATURES_FAMILY, METADATA_FAMILY
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TERRAFORM_DIR = PROJECT_ROOT / "infra" / "terraform"
@@ -165,6 +166,37 @@ def test_paid_bigtable_stays_off_by_default():
 
     block = variables.split('variable "create_bigtable_instance"')[1].split("}")[0]
     assert "default     = false" in block
+
+
+def test_bigtable_table_and_families_match_what_the_code_uses():
+    body = resources()[("google_bigtable_table", "online_features")]
+    env_example = (PROJECT_ROOT / ".env.example").read_text("utf-8")
+
+    assert set(re.findall(r'family = "(\w+)"', body)) == {
+        FEATURES_FAMILY,
+        METADATA_FAMILY,
+    }
+    assert "BIGTABLE_TABLE=online_features\n" in env_example
+    assert 'name                = "online_features"' in body
+    assert "BIGTABLE_INSTANCE=bullseye-online\n" in env_example
+    assert 'toset(["bullseye-online"])' in read_terraform()
+
+
+def test_online_table_is_protected_and_old_cells_expire():
+    resource_map = resources()
+
+    assert (
+        'deletion_protection = "PROTECTED"'
+        in resource_map[("google_bigtable_table", "online_features")]
+    )
+    assert "number = 3" in resource_map[("google_bigtable_gc_policy", "keep_recent")]
+
+
+def test_services_cannot_create_or_delete_bigtable_tables():
+    text = strip_comments(read_terraform())
+
+    grants = re.findall(r'"(\w+)\|roles/bigtable\.(\w+)"', text)
+    assert grants == [("flink", "user"), ("serving", "reader")]
 
 
 def test_terraform_dataset_default_matches_the_env_example():
