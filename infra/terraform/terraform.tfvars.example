@@ -1,0 +1,8 @@
+# Copy to terraform.tfvars, which git ignores because it names real people.
+project_id = "your-gcp-project"
+
+admin_members  = ["user:admin@example.com"]
+reader_members = ["user:teammate@example.com"]
+
+# Bills per node-hour once on. Leave off until MOD-ONLINE-BT needs it.
+create_bigtable_instance = false

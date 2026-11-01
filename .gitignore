@@ -65,4 +65,14 @@ jars/
 .env
 .env.*
 !.env.example
+*-key.json
+service-account*.json
+application_default_credentials.json
+
+# Terraform: state stores values in plain text, and tfvars names real people
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
 
