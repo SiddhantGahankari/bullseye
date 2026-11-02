@@ -39,6 +39,7 @@ flowchart LR
 | Point-in-time retrieval | `features/pit.py` | Built, SQL not yet run on BigQuery | MOD-PIT |
 | Historical store | `storage/bigquery_tables.py`, `bigquery_store.py` | Built, not yet run on BigQuery or called by the job | MOD-HISTORY-BQ |
 | Online store, sync | — | Planned | MOD-ONLINE-BT, MOD-SYNC |
+| Secrets and service permissions | `config/secrets.py`, `infra/terraform/` | Built, not yet applied to a project | MOD-ACCESS |
 | Serving API, dashboard | — | Planned | MOD-SERVING-API, MOD-DASH |
 | Benchmarks | `benchmarks/` | Built | MOD-THR-INGEST, MOD-THR-KAFKA |
 
@@ -152,6 +153,24 @@ For a request `(symbol, as_of)`, `features/pit.py` returns the newest record wit
 | Flink task failure | Restart from checkpoint; offsets committed on checkpoint | `processing/job.py` (tuning planned in MOD-FLINK-RECOVERY) |
 
 Every `event_id` therefore ends up in exactly one place: the processed stream, the `rejected` output, the `late` output or the dead-letter topic. That is what the end-to-end traceability test checks. This holds for the sorter's output. Windows are a separate consumer of the decoded stream, so an event reported as `late` by the sorter can still be counted in a window.
+
+## Access and secrets
+
+`infra/terraform/` defines the Google Cloud access below. It has not yet been applied to a project. Every account gets only what it needs, and most grants are on the one dataset, instance or secret rather than the project.
+
+| Account | Secrets | BigQuery | Bigtable |
+| --- | --- | --- | --- |
+| `bullseye-ingestion` | Reads the two Alpaca secrets | None | None |
+| `bullseye-flink` | None | Writes in the dataset, runs jobs | Reads and writes |
+| `bullseye-serving` | None | None | Reads |
+| `reader_members` (people) | None | Reads the dataset, runs jobs | Reads |
+| `admin_members` (people) | Administers | Administers | Administers |
+
+- **Secrets:** deployed services set `SECRET_MANAGER_PROJECT`, and `load_settings()` reads the credentials from Secret Manager. Local development keeps them in `.env`, which git ignores. Terraform creates only the empty secrets, because any value it sets would be stored in plain text in its state file.
+- **Accounts:** a person is an admin or a reader, not both, and a service never shares an account with another. Services use no downloaded keys, so they must get credentials from where they run.
+- **Not covered:** Kafka has no authentication or ACLs yet, and no deployment target is chosen, so nothing attaches these accounts to a running service.
+
+`tests/test_access_policy.py` checks these rules against the Terraform files as text.
 
 ## Measuring performance
 

@@ -27,6 +27,7 @@ bullseye/
 │   ├── registry/            # Versioned feature records & metadata
 │   └── pit.py               # Point-in-time feature retrieval
 ├── storage/                 # BigQuery tables and history store
+├── infra/terraform/         # Service accounts, roles, secrets and data stores
 ├── benchmarks/              # Ingestion & Kafka throughput benchmarks
 ├── scripts/                 # Helper scripts (Flink connector jar download)
 ├── docs/                    # Architecture & logical data model
@@ -264,6 +265,29 @@ store.write_features("market_microstructure", records)
 Tables are append-only and partitioned by day. Retried writes reuse their row IDs, so BigQuery can drop the duplicates, but it only does so on a best-effort basis for about a minute. Point-in-time retrieval reads the feature tables by passing `table_path(...)` to `build_pit_query()`.
 
 The Flink job does not call the store yet; MOD-SYNC connects it.
+
+## Access and secrets
+
+Locally, credentials stay in `.env`, which git ignores. Deployed services set `SECRET_MANAGER_PROJECT`, and `load_settings()` then reads the Alpaca credentials from that project's Secret Manager. That needs `uv sync --group secrets`.
+
+`infra/terraform/` creates the BigQuery dataset, the empty secrets, one service account per service and the roles for each. A project owner applies it, because `admin_members` deliberately can't create accounts or grant roles:
+
+```bash
+cd infra/terraform
+cp terraform.tfvars.example terraform.tfvars   # then fill it in
+terraform init
+terraform plan
+terraform apply
+```
+
+Then add the secret values by hand, so they never reach Terraform's state file:
+
+```bash
+printf '%s' "$KEY" | gcloud secrets versions add alpaca-api-key --data-file=-
+printf '%s' "$SECRET" | gcloud secrets versions add alpaca-api-secret --data-file=-
+```
+
+Bigtable bills per node-hour, so `create_bigtable_instance` stays `false` until it's needed. Terraform state is also ignored by git, but it isn't shared either; keep one copy, or move it to a remote backend, so that only one person applies at a time. `docs/architecture.md` lists what each account can do.
 
 ## Point-in-time retrieval
 
