@@ -1,1 +1,57 @@
-"""Feature calculation and registration package."""
+"""Feature calculations and versioned feature metadata."""
+
+from features.calculations import (
+    calculate_bid_ask_spread,
+    calculate_mid_price,
+    calculate_quote_count,
+    calculate_rolling_volatility,
+    calculate_trade_count,
+    calculate_trade_intensity,
+    calculate_volume,
+    calculate_volume_intensity,
+    calculate_vwap,
+    compute_window_features,
+)
+from features.pit import PitRequest, PitResult, point_in_time_lookup
+from features.registry import (
+    FEATURE_GROUP_MARKET_MICROSTRUCTURE,
+    FEATURE_METADATA_FIELDS,
+    FEATURE_VERSION,
+    FeatureDefinition,
+    FeatureGroupDefinition,
+    FeatureRecord,
+    FeatureRegistry,
+    FeatureValue,
+    build_feature_record,
+    default_registry,
+    to_row,
+    with_available_at,
+)
+
+__all__ = [
+    "calculate_vwap",
+    "calculate_mid_price",
+    "calculate_bid_ask_spread",
+    "calculate_volume",
+    "calculate_trade_count",
+    "calculate_quote_count",
+    "calculate_trade_intensity",
+    "calculate_volume_intensity",
+    "calculate_rolling_volatility",
+    "compute_window_features",
+    "PitRequest",
+    "PitResult",
+    "point_in_time_lookup",
+    "FEATURE_GROUP_MARKET_MICROSTRUCTURE",
+    "FEATURE_METADATA_FIELDS",
+    "FEATURE_VERSION",
+    "FeatureRecord",
+    "FeatureValue",
+    "FeatureDefinition",
+    "FeatureGroupDefinition",
+    "FeatureRegistry",
+    "build_feature_record",
+    "default_registry",
+    "to_row",
+    "with_available_at",
+]
