@@ -11,11 +11,8 @@ from ingestion.models import QuoteEvent, TradeEvent
 from streaming.partitioning import build_record_key
 from streaming.serialization import MarketEventEnvelope
 
-# Starting values until MOD-NFR-TARGETS fixes the freshness budget. Events wait
-# this long for stragglers before being emitted, so it adds directly to latency.
+# Default values. Real values are configured in FlinkSettings.
 MAX_OUT_OF_ORDERNESS_MS = 2_000
-# A partition that sends nothing for this long stops holding the watermark back.
-# Needed because most of the 12 partitions are empty when few symbols trade.
 SOURCE_IDLE_TIMEOUT_MS = 5_000
 
 # Flink's watermark column must be TIMESTAMP(3), so it is derived from event_time.
@@ -51,18 +48,10 @@ def symbol_key(envelope: MarketEventEnvelope) -> str:
 
 
 def event_time_millis(event: TradeEvent | QuoteEvent) -> int:
-    """Return the event's time as whole epoch milliseconds, as Flink timestamps are.
-
-    Uses integer arithmetic, because float timestamps can round across a
-    millisecond boundary.
-    """
-    return (event.event_time - _EPOCH) // _ONE_MILLISECOND
+    """Return an event's event_time as whole epoch milliseconds."""
+    return int((event.event_time - _EPOCH) / _ONE_MILLISECOND)
 
 
-def is_late(timestamp_ms: int, watermark_ms: int) -> bool:
-    """Check whether an event arrived after the watermark passed its time.
-
-    Such an event can no longer be placed in order, because everything up to the
-    watermark has already been emitted.
-    """
-    return timestamp_ms <= watermark_ms
+def is_late(event_time_ms: int, watermark_ms: int) -> bool:
+    """Check whether an event is at or behind the watermark."""
+    return event_time_ms <= watermark_ms

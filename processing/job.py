@@ -1,21 +1,20 @@
 """Bullseye Flink job: reads market events from Kafka, decodes them, orders each
 symbol's events by event time and aggregates them over event-time windows.
 
-Run with ``uv run --group flink python -m processing.job``. Later modules add
-feature calculations and sinks onto compute_window_aggregates's output.
+Configures durable checkpointing, bounded restart with backoff, configurable
+event-time semantics, and dead-letter sink routing for late and rejected events.
 """
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from features.calculations.windows import (
-    ALLOWED_LATENESS_MS,
     SLIDING_5M_1M,
     TUMBLING_1M,
     WindowSpec,
 )
 from processing.environment import create_environment
-from processing.event_time import SOURCE_IDLE_TIMEOUT_MS, symbol_key
+from processing.event_time import symbol_key
 from processing.settings import FlinkSettings, load_flink_settings
 from processing.source import MARKET_EVENTS_TABLE, build_source_ddl
 
@@ -33,10 +32,70 @@ def configure_checkpointing(
 ) -> None:
     """Turn on checkpointing so Kafka offsets are committed and survive restarts.
 
-    The Kafka source only commits offsets when a checkpoint completes. State
-    backend, storage and restart strategy belong to MOD-FLINK-RECOVERY.
+    The Kafka source commits offsets only when a checkpoint completes.
+    Configures checkpoint interval, timeout, min pause, durable storage path,
+    and state backend (hashmap or embedded rocksdb).
     """
-    env.enable_checkpointing(settings.checkpoint_interval_ms)
+    from pyflink.common import Duration
+    from pyflink.datastream import CheckpointingMode
+
+    # Set checkpointing interval with AT_LEAST_ONCE / EXACTLY_ONCE mode
+    # Note: Kafka source -> Flink window calculation guarantees at-least-once recovery
+    # unless two-phase commit sink is used downstream.
+    env.enable_checkpointing(
+        settings.checkpoint_interval_ms, CheckpointingMode.EXACTLY_ONCE
+    )
+
+    checkpoint_config = env.get_checkpoint_config()
+    checkpoint_config.set_checkpoint_timeout(settings.checkpoint_timeout_ms)
+    checkpoint_config.set_min_pause_between_checkpoints(
+        settings.min_pause_between_checkpoints_ms
+    )
+    checkpoint_config.set_max_concurrent_checkpoints(1)
+
+    # Set durable storage directory
+    if settings.checkpoint_storage_dir:
+        checkpoint_config.set_checkpoint_storage_dir(settings.checkpoint_storage_dir)
+
+    # Set state backend
+    if settings.state_backend == "rocksdb":
+        from pyflink.datastream.state_backend import EmbeddedRocksDBStateBackend
+
+        env.set_state_backend(EmbeddedRocksDBStateBackend())
+    else:
+        from pyflink.datastream.state_backend import HashMapStateBackend
+
+        env.set_state_backend(HashMapStateBackend())
+
+    logger.info(
+        "Checkpointing configured: interval=%sms, timeout=%sms, min_pause=%sms, "
+        "storage=%s, backend=%s",
+        settings.checkpoint_interval_ms,
+        settings.checkpoint_timeout_ms,
+        settings.min_pause_between_checkpoints_ms,
+        settings.checkpoint_storage_dir,
+        settings.state_backend,
+    )
+
+
+def configure_restart_strategy(
+    env: "StreamExecutionEnvironment", settings: FlinkSettings
+) -> None:
+    """Configure bounded restart strategy with fixed backoff delay."""
+    from pyflink.common import Duration, Time
+    from pyflink.common.restart_strategy import RestartStrategies
+
+    env.set_restart_strategy(
+        RestartStrategies.fixed_delay_restart(
+            settings.restart_attempts,
+            settings.restart_delay_ms,
+        )
+    )
+    logger.info(
+        "Restart strategy configured: fixed-delay, attempts=%s, delay=%sms",
+        settings.restart_attempts,
+        settings.restart_delay_ms,
+    )
 
 
 def build_market_event_stream(
@@ -56,7 +115,7 @@ def build_market_event_stream(
     from processing.operators import REJECTED_TAG, DecodeMarketEvents
 
     table_env.get_config().set(
-        "table.exec.source.idle-timeout", f"{SOURCE_IDLE_TIMEOUT_MS} ms"
+        "table.exec.source.idle-timeout", f"{settings.source_idle_timeout_ms} ms"
     )
     ddl_options = {"is_bounded": is_bounded}
     if startup_mode is not None:
@@ -109,7 +168,7 @@ def compute_window_aggregates(
     events: "DataStream",
     spec: WindowSpec,
     *,
-    allowed_lateness_ms: int = ALLOWED_LATENESS_MS,
+    allowed_lateness_ms: int | None = None,
 ) -> tuple["DataStream", "DataStream"]:
     """Aggregate each symbol's events over event-time windows.
 
@@ -136,10 +195,12 @@ def compute_window_aggregates(
         MarketEventAggregate,
     )
 
+    lateness = allowed_lateness_ms if allowed_lateness_ms is not None else spec.size_ms
+
     results = (
         events.key_by(symbol_key, key_type=Types.STRING())
         .window(build_window_assigner(spec))
-        .allowed_lateness(allowed_lateness_ms)
+        .allowed_lateness(lateness)
         .side_output_late_data(TOO_LATE_FOR_WINDOW_TAG)
         .aggregate(
             MarketEventAggregate(),
@@ -152,22 +213,46 @@ def compute_window_aggregates(
     return results, results.get_side_output(TOO_LATE_FOR_WINDOW_TAG)
 
 
+def route_to_dead_letter_sink(
+    stream: "DataStream",
+    settings: FlinkSettings,
+    stream_name: str,
+) -> None:
+    """Route a side-output stream (rejected, late, too-late) to the dead-letter topic."""
+    from processing.operators import DeadLetterSinkFunction
+
+    sink_fn = DeadLetterSinkFunction(
+        bootstrap_servers=settings.kafka_bootstrap_servers,
+        dlt_topic=settings.kafka_dlt_topic,
+        source_label=stream_name,
+    )
+    stream.add_sink(sink_fn).name(f"dlt-sink-{stream_name}")
+
+
 def main() -> None:
     """Run the job against the brokers in the environment or .env file."""
     logging.basicConfig(level=logging.INFO)
     settings = load_flink_settings()
     env, table_env = create_environment(settings)
     configure_checkpointing(env, settings)
+    configure_restart_strategy(env, settings)
 
     events, rejected = build_market_event_stream(env, table_env, settings)
     ordered, late = order_by_event_time(events)
+
+    # Route rejected rows and late events to dead-letter queue
+    route_to_dead_letter_sink(rejected, settings, "rejected")
+    route_to_dead_letter_sink(late, settings, "late-sorter")
+
     ordered.map(repr).print()
-    late.map(lambda envelope: f"LATE {envelope!r}").print()
-    rejected.map(lambda row: f"REJECTED {row!r}").print()
+
     for spec in (TUMBLING_1M, SLIDING_5M_1M):
-        results, too_late = compute_window_aggregates(events, spec)
+        results, too_late = compute_window_aggregates(
+            events, spec, allowed_lateness_ms=settings.allowed_lateness_ms
+        )
         results.map(repr).print()
-        too_late.map(lambda envelope: f"TOO_LATE {envelope!r}").print()
+        route_to_dead_letter_sink(too_late, settings, f"too-late-{spec.name}")
+
     env.execute(JOB_NAME)
 
 

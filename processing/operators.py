@@ -1,9 +1,12 @@
 """Flink operators. Importing this module needs PyFlink."""
 
+import logging
+from typing import Any
+
 from pyflink.common import Row, Types
 from pyflink.common.watermark_strategy import TimestampAssigner
 from pyflink.datastream import KeyedProcessFunction, OutputTag, ProcessFunction
-from pyflink.datastream.functions import AggregateFunction, ProcessWindowFunction
+from pyflink.datastream.functions import AggregateFunction, ProcessWindowFunction, SinkFunction
 from pyflink.datastream.state import MapStateDescriptor
 
 from features.calculations.windows import (
@@ -15,6 +18,9 @@ from features.calculations.windows import (
 )
 from processing.decoding import RejectedRow, decode_row
 from processing.event_time import event_time_millis, is_late
+from processing.recovery import DeadLetterSinkLogic
+
+logger = logging.getLogger(__name__)
 
 REJECTED_TAG = OutputTag("rejected-market-events", Types.PICKLED_BYTE_ARRAY())
 LATE_TAG = OutputTag("late-market-events", Types.PICKLED_BYTE_ARRAY())
@@ -29,6 +35,7 @@ class DecodeMarketEvents(ProcessFunction):
     def process_element(self, value: Row, ctx: ProcessFunction.Context):
         result = decode_row(value.as_dict())
         if isinstance(result, RejectedRow):
+            logger.warning("Decoded rejected row: event_id=%s, reason=%s", result.event_id, result.reason)
             yield REJECTED_TAG, result
         else:
             yield result
@@ -61,6 +68,12 @@ class EventTimeSorter(KeyedProcessFunction):
     def process_element(self, value, ctx: KeyedProcessFunction.Context):
         timestamp = ctx.timestamp()
         if is_late(timestamp, ctx.timer_service().current_watermark()):
+            logger.warning(
+                "Late event received behind watermark: symbol=%s, event_time_ms=%s, watermark_ms=%s",
+                value.event.symbol,
+                timestamp,
+                ctx.timer_service().current_watermark(),
+            )
             yield LATE_TAG, value
             return
         pending = self._buffer.get(timestamp) or []
@@ -111,3 +124,25 @@ class EmitWindowResult(ProcessWindowFunction):
                 end_ms=window.end,
                 aggregate=aggregate,
             )
+
+
+class DeadLetterSinkFunction(SinkFunction):
+    """Sink function routing late or rejected payloads to Kafka Dead-Letter Topic."""
+
+    def __init__(
+        self,
+        bootstrap_servers: str,
+        dlt_topic: str,
+        source_label: str = "flink",
+    ) -> None:
+        self._logic = DeadLetterSinkLogic(
+            bootstrap_servers=bootstrap_servers,
+            dlt_topic=dlt_topic,
+            source_label=source_label,
+        )
+
+    def invoke(self, value: Any, context) -> None:
+        self._logic.handle_record(value)
+
+    def close(self) -> None:
+        self._logic.close()

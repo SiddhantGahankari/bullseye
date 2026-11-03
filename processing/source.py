@@ -79,10 +79,10 @@ def build_source_ddl(
     """Return the CREATE TABLE statement for the market events Kafka source.
 
     The table carries event time in a TIMESTAMP(3) rowtime column, with a
-    watermark MAX_OUT_OF_ORDERNESS_MS behind it.
+    watermark max_out_of_orderness_ms behind it.
 
     Args:
-        settings: Supplies the brokers, topic and consumer group.
+        settings: Supplies the brokers, topic, consumer group, and watermark lag.
         table_name: Name to register the table under.
         startup_mode: Where to start reading. The default resumes from the
             consumer group's committed offsets, and from the earliest offset when
@@ -106,7 +106,8 @@ def build_source_ddl(
 
     # The computed column and watermark are not physical, so the avro format
     # ignores them and still decodes with the schema's fields only.
-    definitions = [*build_columns(), rowtime_column_ddl(), watermark_ddl()]
+    watermark_clause = watermark_ddl(settings.max_out_of_orderness_ms)
+    definitions = [*build_columns(), rowtime_column_ddl(), watermark_clause]
     columns = ",\n".join(f"  {definition}" for definition in definitions)
     with_clause = ",\n".join(f"  {_quote(k)} = {_quote(v)}" for k, v in options.items())
     return f"CREATE TABLE `{table_name}` (\n{columns}\n) WITH (\n{with_clause}\n)"
