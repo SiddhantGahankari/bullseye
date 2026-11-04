@@ -342,6 +342,42 @@ uv run python -m benchmarks.kafka_throughput --bootstrap localhost:9092 \
 
 The setting it finds can be passed to producers as `MarketEventProducer(..., tuning={"linger.ms": 5, "batch.size": 65536})`. `tuning` only accepts `linger.ms`, `batch.size` and `compression.type`, so it can't weaken the delivery guarantees.
 
+## Feature Serving API & Dashboard
+
+The Serving API and Dashboard provide real-time feature access and visualization without querying Bigtable or BigQuery directly.
+
+Install their dependencies with:
+
+```bash
+uv sync --group serving
+```
+
+### Running the Serving API
+
+Start the FastAPI serving service (default: `http://localhost:8000`):
+
+```bash
+uv run --group serving python -m uvicorn serving.app:app --host 0.0.0.0 --port 8000 --reload
+```
+
+- `GET /health` — Liveness health check.
+- `GET /ready` — Readiness probe verifying Bigtable connectivity.
+- `GET /features/{symbol}` — Return the latest online features for a single symbol with freshness and staleness flags.
+- `POST /features/batch` — Batch lookup of features for up to 100 symbols.
+
+### Running the Dashboard
+
+Start the Streamlit dashboard UI (default: `http://localhost:8501`):
+
+```bash
+uv run --group serving python -m streamlit run dashboard/app.py
+```
+
+The dashboard queries the Serving API (`BULLSEYE_SERVING_API_URL`, default: `http://localhost:8000`) and displays:
+- Real-time VWAP, volume, trade count, quote count, mid-price, and spread.
+- Timestamps, feature versioning, and freshness indicators.
+- Single-ticker inspection and portfolio batch monitoring.
+
 ## License
 
 This project is licensed under the terms specified in the [LICENSE](LICENSE) file.

@@ -37,10 +37,17 @@ bigtable = [
 secrets = [
     "google-cloud-secret-manager>=2.20",
 ]
+# Optional: `uv sync --group serving`. For the Serving API and Dashboard.
+serving = [
+    "fastapi>=0.100.0",
+    "uvicorn>=0.23.0",
+    "streamlit>=1.25.0",
+    "requests>=2.28.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["config*", "ingestion*", "streaming*", "features*", "processing*", "storage*"]
+include = ["config*", "ingestion*", "streaming*", "features*", "processing*", "storage*", "serving*", "dashboard*"]
 exclude = ["tests*"]
 
 [tool.setuptools.package-data]
