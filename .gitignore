@@ -76,3 +76,7 @@ application_default_credentials.json
 *.tfvars
 !*.tfvars.example
 
+
+# Local benchmark output
+MEASURED_RESULTS.md
+benchmarks/results/

@@ -1,0 +1,7 @@
+# Separate light and dark sections keep the "follow system" theme switch working;
+# a plain [theme] section would pin the dashboard to one theme.
+[theme.light]
+primaryColor = "#2563eb"
+
+[theme.dark]
+primaryColor = "#3b82f6"
