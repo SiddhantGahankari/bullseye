@@ -1,4 +1,4 @@
-"""Tests for feature calculations: VWAP, spread, mid-price, intensity, and volatility."""
+"""Tests for feature calculations: VWAP, spread, mid-price, intensity, volatility."""
 
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -120,19 +120,36 @@ class TestRollingVolatility:
         assert calculate_rolling_volatility(None) is None
         assert calculate_rolling_volatility([]) is None
         assert calculate_rolling_volatility([Decimal("100.0")]) is None
-        assert calculate_rolling_volatility([Decimal("100.0"), Decimal("102.0")]) is None
+        assert (
+            calculate_rolling_volatility([Decimal("100.0"), Decimal("102.0")]) is None
+        )
 
     def test_constant_prices_zero_volatility(self):
-        prices = [Decimal("100.0"), Decimal("100.0"), Decimal("100.0"), Decimal("100.0")]
+        prices = [
+            Decimal("100.0"),
+            Decimal("100.0"),
+            Decimal("100.0"),
+            Decimal("100.0"),
+        ]
         vol = calculate_rolling_volatility(prices)
         assert vol is not None
         assert vol == pytest.approx(0.0)
 
     def test_positive_volatility_calculation(self):
-        prices = [Decimal("100.0"), Decimal("105.0"), Decimal("102.0"), Decimal("108.0")]
+        prices = [
+            Decimal("100.0"),
+            Decimal("105.0"),
+            Decimal("102.0"),
+            Decimal("108.0"),
+        ]
         vol = calculate_rolling_volatility(prices)
         assert vol is not None
         assert vol > 0.0
 
     def test_non_positive_prices_returns_none(self):
-        assert calculate_rolling_volatility([Decimal("100.0"), Decimal("0"), Decimal("102.0")]) is None
+        assert (
+            calculate_rolling_volatility(
+                [Decimal("100.0"), Decimal("0"), Decimal("102.0")]
+            )
+            is None
+        )

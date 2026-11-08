@@ -2,8 +2,6 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
-from decimal import Decimal
-from typing import Any
 
 from features.calculations.metrics import (
     calculate_bid_ask_spread,

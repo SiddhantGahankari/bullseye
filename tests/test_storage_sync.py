@@ -9,7 +9,6 @@ import pytest
 
 from features.registry.records import (
     FEATURE_GROUP_MARKET_MICROSTRUCTURE,
-    FEATURE_VERSION,
     FeatureRecord,
     build_feature_record,
     with_available_at,
@@ -17,11 +16,10 @@ from features.registry.records import (
 from storage.bigquery_store import BigQueryHistoryStore, BigQueryInsertError
 from storage.bigtable_store import BigtableWriteError, OnlineFeatureStore
 from storage.reconciliation import (
-    Discrepancy,
     StorageReconciler,
     compare_records,
 )
-from storage.sync import DualFeatureStoreWriter, SyncResult
+from storage.sync import DualFeatureStoreWriter
 
 WINDOW_END = datetime(2026, 8, 31, 14, 30, tzinfo=UTC)
 COMPUTED_AT = WINDOW_END + timedelta(seconds=2)
@@ -123,7 +121,9 @@ class TestDualFeatureStoreWriter:
         mock_bq = MagicMock(spec=BigQueryHistoryStore)
         # Fail first attempt with BigQueryInsertError, succeed on second
         mock_bq.write_features.side_effect = [
-            BigQueryInsertError("market_microstructure", [{"message": "rateLimitExceeded"}]),
+            BigQueryInsertError(
+                "market_microstructure", [{"message": "rateLimitExceeded"}]
+            ),
             1,
         ]
 
@@ -195,7 +195,9 @@ class TestReconciliation:
         assert diffs[0].symbol == "MSFT"
 
     def test_value_and_timestamp_discrepancies(self):
-        rec_bt = with_available_at(make_record("AAPL", values={"vwap": Decimal("150.00")}), BT_CONFIRM_TIME)
+        rec_bt = with_available_at(
+            make_record("AAPL", values={"vwap": Decimal("150.00")}), BT_CONFIRM_TIME
+        )
         rec_bq = with_available_at(
             make_record("AAPL", values={"vwap": Decimal("155.00")}),
             BT_CONFIRM_TIME + timedelta(seconds=1),
@@ -212,16 +214,20 @@ class TestReconciliation:
 
         mock_bt = MagicMock(spec=OnlineFeatureStore)
         # Bigtable has AAPL and MSFT
-        mock_bt.read_latest.side_effect = lambda symbol, **kw: rec_aapl if symbol == "AAPL" else rec_msft
+        mock_bt.read_latest.side_effect = lambda symbol, **kw: (
+            rec_aapl if symbol == "AAPL" else rec_msft
+        )
 
         mock_bq = MagicMock(spec=BigQueryHistoryStore)
         reconciler = StorageReconciler(mock_bt, mock_bq)
 
         # BigQuery has AAPL matched, but MSFT is missing in BQ
-        report = reconciler.reconcile_symbols({
-            "AAPL": rec_aapl,
-            "MSFT": None,
-        })
+        report = reconciler.reconcile_symbols(
+            {
+                "AAPL": rec_aapl,
+                "MSFT": None,
+            }
+        )
 
         assert report.symbols_checked == 2
         assert report.matched_count == 1

@@ -6,6 +6,7 @@ event-time semantics, and dead-letter sink routing for late and rejected events.
 """
 
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from features.calculations.windows import (
@@ -36,12 +37,10 @@ def configure_checkpointing(
     Configures checkpoint interval, timeout, min pause, durable storage path,
     and state backend (hashmap or embedded rocksdb).
     """
-    from pyflink.common import Duration
+    from pyflink.common import Configuration
     from pyflink.datastream import CheckpointingMode
 
-    # Set checkpointing interval with AT_LEAST_ONCE / EXACTLY_ONCE mode
-    # Note: Kafka source -> Flink window calculation guarantees at-least-once recovery
-    # unless two-phase commit sink is used downstream.
+    # Kafka source -> windows is exactly-once in state; sinks are at-least-once.
     env.enable_checkpointing(
         settings.checkpoint_interval_ms, CheckpointingMode.EXACTLY_ONCE
     )
@@ -53,19 +52,14 @@ def configure_checkpointing(
     )
     checkpoint_config.set_max_concurrent_checkpoints(1)
 
-    # Set durable storage directory
-    if settings.checkpoint_storage_dir:
-        checkpoint_config.set_checkpoint_storage_dir(settings.checkpoint_storage_dir)
-
-    # Set state backend
-    if settings.state_backend == "rocksdb":
-        from pyflink.datastream.state_backend import EmbeddedRocksDBStateBackend
-
-        env.set_state_backend(EmbeddedRocksDBStateBackend())
-    else:
-        from pyflink.datastream.state_backend import HashMapStateBackend
-
-        env.set_state_backend(HashMapStateBackend())
+    # Flink 2.x dropped env.set_state_backend and set_checkpoint_storage_dir.
+    config = Configuration()
+    config.set_string("state.backend.type", settings.state_backend)
+    if storage_dir := settings.checkpoint_storage_dir:
+        if "://" not in storage_dir:  # Flink needs a scheme; plain paths are local
+            storage_dir = Path(storage_dir).resolve().as_uri()
+        config.set_string("execution.checkpointing.dir", storage_dir)
+    env.configure(config)
 
     logger.info(
         "Checkpointing configured: interval=%sms, timeout=%sms, min_pause=%sms, "
@@ -82,15 +76,18 @@ def configure_restart_strategy(
     env: "StreamExecutionEnvironment", settings: FlinkSettings
 ) -> None:
     """Configure bounded restart strategy with fixed backoff delay."""
-    from pyflink.common import Duration, Time
-    from pyflink.common.restart_strategy import RestartStrategies
+    from pyflink.common import Configuration
 
-    env.set_restart_strategy(
-        RestartStrategies.fixed_delay_restart(
-            settings.restart_attempts,
-            settings.restart_delay_ms,
-        )
+    # Flink 2.x dropped env.set_restart_strategy; it is plain configuration now.
+    config = Configuration()
+    config.set_string("restart-strategy.type", "fixed-delay")
+    config.set_string(
+        "restart-strategy.fixed-delay.attempts", str(settings.restart_attempts)
     )
+    config.set_string(
+        "restart-strategy.fixed-delay.delay", f"{settings.restart_delay_ms} ms"
+    )
+    env.configure(config)
     logger.info(
         "Restart strategy configured: fixed-delay, attempts=%s, delay=%sms",
         settings.restart_attempts,
@@ -218,15 +215,45 @@ def route_to_dead_letter_sink(
     settings: FlinkSettings,
     stream_name: str,
 ) -> None:
-    """Route a side-output stream (rejected, late, too-late) to the dead-letter topic."""
-    from processing.operators import DeadLetterSinkFunction
+    """Route a side output (rejected, late, too-late) to the dead-letter topic."""
+    from processing.operators import DeadLetterSink
 
-    sink_fn = DeadLetterSinkFunction(
+    sink = DeadLetterSink(
         bootstrap_servers=settings.kafka_bootstrap_servers,
         dlt_topic=settings.kafka_dlt_topic,
         source_label=stream_name,
     )
-    stream.add_sink(sink_fn).name(f"dlt-sink-{stream_name}")
+    stream.process(sink).name(f"dlt-sink-{stream_name}")
+
+
+def load_storage_settings() -> tuple[Any, Any]:
+    """Return (BigtableSettings or None, BigQuerySettings or None).
+
+    Each store is used only when all of its variables are set, so the job runs
+    locally with the Bigtable emulator and no BigQuery.
+    """
+    from storage.settings import load_bigquery_settings, load_bigtable_settings
+
+    def optional(load):
+        try:
+            return load()
+        except ValueError as error:
+            logger.warning("%s; that store is disabled", error)
+            return None
+
+    return optional(load_bigtable_settings), optional(load_bigquery_settings)
+
+
+def write_features(results: "DataStream", bigtable_settings, bigquery_settings) -> None:
+    """Write each window's features to the online store (and history, if set)."""
+    from processing.operators import WriteFeatures
+
+    (
+        results.process(WriteFeatures(bigtable_settings, bigquery_settings))
+        .name("write-features")
+        .map(lambda record: f"stored {record.symbol} @ {record.feature_timestamp}")
+        .print()
+    )
 
 
 def main() -> None:
@@ -246,12 +273,20 @@ def main() -> None:
 
     ordered.map(repr).print()
 
+    bigtable_settings, bigquery_settings = load_storage_settings()
+    if bigtable_settings is None and bigquery_settings is not None:
+        logger.warning("BigQuery history needs Bigtable too; features are not stored")
+
     for spec in (TUMBLING_1M, SLIDING_5M_1M):
         results, too_late = compute_window_aggregates(
             events, spec, allowed_lateness_ms=settings.allowed_lateness_ms
         )
         results.map(repr).print()
         route_to_dead_letter_sink(too_late, settings, f"too-late-{spec.name}")
+        # Only one spec feeds the store: both end on the same minute, and cells
+        # are stamped with the window end, so they would overwrite each other.
+        if spec is TUMBLING_1M and bigtable_settings is not None:
+            write_features(results, bigtable_settings, bigquery_settings)
 
     env.execute(JOB_NAME)
 

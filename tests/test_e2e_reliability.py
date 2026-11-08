@@ -2,27 +2,25 @@
 
 Flow validated:
 Alpaca Ingestion -> Kafka Serialization -> Flink Event-Time Windowing ->
-Feature Calculations -> FeatureRecord -> Bigtable & BigQuery Sync -> Serving API -> Dashboard.
+Feature Calculations -> FeatureRecord -> Bigtable & BigQuery Sync -> Serving API
+-> Dashboard.
 
 Separation:
 - Pure/Mocked tests: Run in any standard CI environment with Python.
 - Live integration tests: Marked with @pytest.mark.live and require GCP/Kafka/Flink.
 """
 
-import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from benchmarks.stats import summarize_latencies
-from features.calculations.metrics import calculate_vwap
 from features.calculations.transform import compute_window_features
 from features.calculations.windows import (
-    TUMBLING_1M,
     WindowAggregate,
     WindowResult,
     add_event,
@@ -31,23 +29,19 @@ from features.pit import PitRequest, point_in_time_lookup
 from features.registry import build_feature_record
 from features.registry.records import (
     FEATURE_GROUP_MARKET_MICROSTRUCTURE,
-    FEATURE_VERSION,
-    FeatureRecord,
     with_available_at,
 )
 from ingestion.models import QuoteEvent, TradeEvent
-from ingestion.normalization import normalize_quote, normalize_trade
+from ingestion.normalization import normalize_trade
 from ingestion.validation.event_validator import EventValidator
 from processing.decoding import RejectedRow, decode_row
-from processing.event_time import event_time_millis, is_late
-from storage.bigquery_store import BigQueryHistoryStore, BigQueryInsertError
+from processing.event_time import is_late
+from storage.bigquery_store import BigQueryHistoryStore
 from storage.bigtable_store import BigtableWriteError, OnlineFeatureStore
-from storage.reconciliation import StorageReconciler, compare_records
+from storage.reconciliation import compare_records
 from storage.settings import BigQuerySettings
 from storage.sync import DualFeatureStoreWriter
 from streaming.serialization import (
-    AvroEventDeserializer,
-    AvroEventSerializer,
     MarketEventEnvelope,
     to_avro_record,
 )
@@ -116,7 +110,9 @@ class MockBigQueryClient:
         self.inserted_tables: dict[str, list[dict]] = {}
         self.seen_row_ids: set[str] = set()
 
-    def insert_rows_json(self, table: str, json_rows: list[dict], *, row_ids: list[str]):
+    def insert_rows_json(
+        self, table: str, json_rows: list[dict], *, row_ids: list[str]
+    ):
         if table not in self.inserted_tables:
             self.inserted_tables[table] = []
         for row, row_id in zip(json_rows, row_ids, strict=True):
@@ -127,7 +123,7 @@ class MockBigQueryClient:
 
 
 class TestEndToEndPipelineFlow:
-    """Validates the full pipeline flow using in-memory components and exact data contracts."""
+    """Validates the full pipeline with in-memory components and exact contracts."""
 
     def test_complete_pipeline_flow_and_latencies(self):
         # --- 1. Ingestion & Normalization ---
@@ -144,7 +140,9 @@ class TestEndToEndPipelineFlow:
 
         # --- 2. Kafka Avro Serialization ---
         ingested_at = datetime(2026, 8, 31, 14, 30, 5, 200000, tzinfo=UTC)
-        raw_avro = to_avro_record(trade_event, event_id="evt-101", ingested_at=ingested_at)
+        raw_avro = to_avro_record(
+            trade_event, event_id="evt-101", ingested_at=ingested_at
+        )
         assert raw_avro["symbol"] == "AAPL"
 
         # --- 3. Flink Source Decoding & Event-Time Windowing ---
@@ -195,7 +193,9 @@ class TestEndToEndPipelineFlow:
         assert record.feature_timestamp == window_end
         assert record.computed_at == computed_at
         assert record.available_at == computed_at  # initially equal to computed_at
-        expected_vwap = (Decimal("150.50") * 100 + Decimal("151.00") * 200) / Decimal(300)
+        expected_vwap = (Decimal("150.50") * 100 + Decimal("151.00") * 200) / Decimal(
+            300
+        )
         assert record.values["vwap"] == expected_vwap
         assert record.values["mid_price"] == Decimal("151.00")
         assert record.values["spread"] == Decimal("0.20")
@@ -206,7 +206,9 @@ class TestEndToEndPipelineFlow:
         bt_store = OnlineFeatureStore(bt_table, clock=lambda: bt_confirm_time)
 
         bq_client = MockBigQueryClient()
-        bq_store = BigQueryHistoryStore(bq_client, BigQuerySettings(project="test-proj", dataset="features"))
+        bq_store = BigQueryHistoryStore(
+            bq_client, BigQuerySettings(project="test-proj", dataset="features")
+        )
 
         writer = DualFeatureStoreWriter(bt_store, bq_store)
         sync_result = writer.write_sync([record])
@@ -230,7 +232,7 @@ class TestEndToEndPipelineFlow:
         assert bq_rows[0]["symbol"] == "AAPL"
         assert bq_rows[0]["available_at"] == bt_confirm_time.isoformat()
 
-        # Point-in-time check before available_at -> Must return None (no look-ahead leakage)
+        # Point-in-time check before available_at must return None (no look-ahead)
         pit_before = point_in_time_lookup(
             [confirmed_record],
             [PitRequest("AAPL", bt_confirm_time - timedelta(milliseconds=1))],
@@ -250,7 +252,11 @@ class TestEndToEndPipelineFlow:
         processing_latency_sec = (computed_at - window_end).total_seconds()
         availability_latency_sec = (bt_confirm_time - window_end).total_seconds()
 
-        latencies = [ingest_latency_sec, processing_latency_sec, availability_latency_sec]
+        latencies = [
+            ingest_latency_sec,
+            processing_latency_sec,
+            availability_latency_sec,
+        ]
         summary = summarize_latencies(latencies)
         assert summary.p50_ms > 0
         assert summary.p99_ms >= summary.p50_ms
@@ -258,7 +264,7 @@ class TestEndToEndPipelineFlow:
 
 
 class TestReliabilityAndFailureRecovery:
-    """Validates system behavior under partial failures, retries, and malformed inputs."""
+    """Validates behavior under partial failures, retries, and malformed inputs."""
 
     def test_malformed_event_handling_in_decoding(self):
         bad_row = {"symbol": "AAPL", "schema_version": 999}
@@ -340,7 +346,7 @@ class TestReliabilityAndFailureRecovery:
 
 
 class TestLiveEnvironmentMarkers:
-    """Tests requiring live external infrastructure, clearly marked and skipped if unavailable."""
+    """Tests needing live infrastructure, marked and skipped when unavailable."""
 
     @pytest.mark.kafka
     def test_live_kafka_producer_consumer(self):

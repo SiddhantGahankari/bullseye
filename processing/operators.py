@@ -6,9 +6,10 @@ from typing import Any
 from pyflink.common import Row, Types
 from pyflink.common.watermark_strategy import TimestampAssigner
 from pyflink.datastream import KeyedProcessFunction, OutputTag, ProcessFunction
-from pyflink.datastream.functions import AggregateFunction, ProcessWindowFunction, SinkFunction
+from pyflink.datastream.functions import AggregateFunction, ProcessWindowFunction
 from pyflink.datastream.state import MapStateDescriptor
 
+from features.calculations.transform import compute_window_features
 from features.calculations.windows import (
     WindowAggregate,
     WindowSpec,
@@ -35,7 +36,11 @@ class DecodeMarketEvents(ProcessFunction):
     def process_element(self, value: Row, ctx: ProcessFunction.Context):
         result = decode_row(value.as_dict())
         if isinstance(result, RejectedRow):
-            logger.warning("Decoded rejected row: event_id=%s, reason=%s", result.event_id, result.reason)
+            logger.warning(
+                "Decoded rejected row: event_id=%s, reason=%s",
+                result.event_id,
+                result.reason,
+            )
             yield REJECTED_TAG, result
         else:
             yield result
@@ -69,7 +74,8 @@ class EventTimeSorter(KeyedProcessFunction):
         timestamp = ctx.timestamp()
         if is_late(timestamp, ctx.timer_service().current_watermark()):
             logger.warning(
-                "Late event received behind watermark: symbol=%s, event_time_ms=%s, watermark_ms=%s",
+                "Late event received behind watermark: symbol=%s, "
+                "event_time_ms=%s, watermark_ms=%s",
                 value.event.symbol,
                 timestamp,
                 ctx.timer_service().current_watermark(),
@@ -126,8 +132,12 @@ class EmitWindowResult(ProcessWindowFunction):
             )
 
 
-class DeadLetterSinkFunction(SinkFunction):
-    """Sink function routing late or rejected payloads to Kafka Dead-Letter Topic."""
+class DeadLetterSink(ProcessFunction):
+    """Publishes late or rejected records to the Kafka dead-letter topic.
+
+    A ProcessFunction rather than a SinkFunction: PyFlink's SinkFunction wraps a
+    Java class and cannot be subclassed in Python. It emits nothing.
+    """
 
     def __init__(
         self,
@@ -135,14 +145,56 @@ class DeadLetterSinkFunction(SinkFunction):
         dlt_topic: str,
         source_label: str = "flink",
     ) -> None:
+        self._bootstrap_servers = bootstrap_servers
+        self._dlt_topic = dlt_topic
+        self._source_label = source_label
+        self._logic: DeadLetterSinkLogic | None = None
+
+    def open(self, runtime_context) -> None:
         self._logic = DeadLetterSinkLogic(
-            bootstrap_servers=bootstrap_servers,
-            dlt_topic=dlt_topic,
-            source_label=source_label,
+            bootstrap_servers=self._bootstrap_servers,
+            dlt_topic=self._dlt_topic,
+            source_label=self._source_label,
         )
 
-    def invoke(self, value: Any, context) -> None:
+    def process_element(self, value: Any, ctx: ProcessFunction.Context):
         self._logic.handle_record(value)
+        return iter(())
 
     def close(self) -> None:
-        self._logic.close()
+        if self._logic is not None:
+            self._logic.close()
+
+
+class WriteFeatures(ProcessFunction):
+    """Turns each WindowResult into a FeatureRecord and writes it to Bigtable, and
+    to BigQuery history when that is configured. Emits each written record.
+
+    Clients are created in open(), on the task, because they cannot be pickled.
+    A write error fails the task, so Flink restarts from the last checkpoint and
+    replays the window rather than dropping it; rewriting the same window is safe.
+    """
+
+    def __init__(self, bigtable_settings, bigquery_settings=None) -> None:
+        self._bigtable_settings = bigtable_settings
+        self._bigquery_settings = bigquery_settings
+        self._write = None
+
+    def open(self, runtime_context) -> None:
+        from storage.bigtable_store import create_online_store
+
+        online = create_online_store(self._bigtable_settings)
+        if self._bigquery_settings is None:
+            self._write = online.write
+            return
+        from storage.bigquery_store import BigQueryHistoryStore, create_bigquery_client
+        from storage.sync import DualFeatureStoreWriter
+
+        history = BigQueryHistoryStore(
+            create_bigquery_client(self._bigquery_settings), self._bigquery_settings
+        )
+        writer = DualFeatureStoreWriter(online, history)
+        self._write = lambda records: writer.write_sync(records).written_records
+
+    def process_element(self, value, ctx: ProcessFunction.Context):
+        yield from self._write([compute_window_features(value)])

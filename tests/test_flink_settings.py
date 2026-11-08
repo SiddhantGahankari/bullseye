@@ -1,4 +1,4 @@
-"""Tests for the Flink job's settings loader, checkpointing and recovery configuration."""
+"""Tests for the Flink job's settings loader, checkpointing and recovery config."""
 
 from pathlib import Path
 
@@ -77,7 +77,10 @@ def test_defaults_apply_when_flink_variables_are_unset(tmp_path):
     assert settings.parallelism == DEFAULT_PARALLELISM
     assert settings.checkpoint_interval_ms == DEFAULT_CHECKPOINT_INTERVAL_MS
     assert settings.checkpoint_timeout_ms == DEFAULT_CHECKPOINT_TIMEOUT_MS
-    assert settings.min_pause_between_checkpoints_ms == DEFAULT_MIN_PAUSE_BETWEEN_CHECKPOINTS_MS
+    assert (
+        settings.min_pause_between_checkpoints_ms
+        == DEFAULT_MIN_PAUSE_BETWEEN_CHECKPOINTS_MS
+    )
     assert settings.state_backend == DEFAULT_STATE_BACKEND
     assert settings.restart_attempts == DEFAULT_RESTART_ATTEMPTS
     assert settings.restart_delay_ms == DEFAULT_RESTART_DELAY_MS
@@ -155,7 +158,14 @@ def test_missing_kafka_variables_are_named(tmp_path):
     )
 
 
-@pytest.mark.parametrize("name", ["FLINK_PARALLELISM", "FLINK_CHECKPOINT_INTERVAL_MS", "FLINK_CHECKPOINT_TIMEOUT_MS"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "FLINK_PARALLELISM",
+        "FLINK_CHECKPOINT_INTERVAL_MS",
+        "FLINK_CHECKPOINT_TIMEOUT_MS",
+    ],
+)
 @pytest.mark.parametrize("value", ["0", "-2", "two", "1.5"])
 def test_rejects_non_positive_integers(tmp_path, name, value):
     with pytest.raises(ValueError, match=name):
@@ -164,4 +174,6 @@ def test_rejects_non_positive_integers(tmp_path, name, value):
 
 def test_rejects_unknown_state_backend(tmp_path):
     with pytest.raises(ValueError, match="FLINK_STATE_BACKEND"):
-        load_flink_settings(env_file=kafka_env(tmp_path, FLINK_STATE_BACKEND="invalid_backend"))
+        load_flink_settings(
+            env_file=kafka_env(tmp_path, FLINK_STATE_BACKEND="invalid_backend")
+        )

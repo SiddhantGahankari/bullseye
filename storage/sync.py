@@ -9,7 +9,8 @@ Semantics and Failure Handling:
 3. Dual-writes are NOT atomic:
    - If Bigtable fails: BigtableWriteError is raised with partial successes/failures.
      Any records Bigtable did confirm are still forwarded to BigQuery so history remains
-     consistent with what became readable. Unconfirmed records are not written to BigQuery.
+     consistent with what became readable. Unconfirmed records are not written to
+     BigQuery.
    - If BigQuery fails after Bigtable succeeded: BigQueryInsertError is raised. Bigtable
      already has the newest values. BigQuery streaming inserts use deterministic
      `row_id`s, so retrying the write is idempotent and will not create duplicate rows.
@@ -17,10 +18,9 @@ Semantics and Failure Handling:
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any
 
 from features.registry.records import FeatureRecord
 from storage.bigquery_store import BigQueryHistoryStore, BigQueryInsertError
@@ -47,7 +47,7 @@ class SyncResult:
 
 
 class DualFeatureStoreWriter:
-    """Coordinates writing FeatureRecords to both online (Bigtable) and historical (BigQuery) stores."""
+    """Writes FeatureRecords to the online (Bigtable) and history (BigQuery) stores."""
 
     def __init__(
         self,
@@ -62,16 +62,18 @@ class DualFeatureStoreWriter:
         self._history_store = history_store
         self._max_retries = max_retries
         self._retry_delay_seconds = retry_delay_seconds
-        self._executor = executor or ThreadPoolExecutor(max_workers=4, thread_name_prefix="bullseye-sync")
+        self._executor = executor or ThreadPoolExecutor(
+            max_workers=4, thread_name_prefix="bullseye-sync"
+        )
 
     def write_sync(
         self,
         records: Iterable[FeatureRecord],
         feature_group: str = "market_microstructure",
     ) -> SyncResult:
-        """Synchronously write records to Bigtable, stamp available_at, and write to BigQuery.
+        """Write records to Bigtable, stamp available_at, then write to BigQuery.
 
-        Uses retries for transient BigQuery failures with deterministic row deduplication.
+        Retries transient BigQuery failures; deterministic row ids deduplicate.
         """
         record_list = list(records)
         if not record_list:
@@ -127,7 +129,8 @@ class DualFeatureStoreWriter:
         if last_bq_error is not None:
             # Documented partial failure: Bigtable succeeded, BigQuery failed.
             logger.error(
-                "Bigtable write succeeded for %d records, but BigQuery write failed after %d retries: %s",
+                "Bigtable write succeeded for %d records, but BigQuery write "
+                "failed after %d retries: %s",
                 len(confirmed_records),
                 self._max_retries,
                 last_bq_error,
@@ -135,7 +138,7 @@ class DualFeatureStoreWriter:
             raise last_bq_error
 
         if failed_records:
-            # Re-raise to alert caller of partial Bigtable failure, while records confirmed
+            # Re-raise to alert caller of partial Bigtable failure; records confirmed
             # by Bigtable were safely saved to BigQuery.
             raise BigtableWriteError(failed_records, confirmed_records)
 
@@ -151,7 +154,7 @@ class DualFeatureStoreWriter:
         records: Iterable[FeatureRecord],
         feature_group: str = "market_microstructure",
     ) -> SyncResult:
-        """Asynchronously offload dual-store writing to a worker pool, avoiding blocking Flink threads."""
+        """Run write_sync on a worker pool so Flink threads are not blocked."""
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             self._executor,

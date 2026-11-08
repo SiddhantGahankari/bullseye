@@ -352,12 +352,14 @@ Install their dependencies with:
 uv sync --group serving
 ```
 
+For the whole local pipeline (Alpaca test feed to dashboard), see [docs/local-run.md](docs/local-run.md).
+
 ### Running the Serving API
 
 Start the FastAPI serving service (default: `http://localhost:8000`):
 
 ```bash
-uv run --group serving python -m uvicorn serving.app:app --host 0.0.0.0 --port 8000 --reload
+uv run --group serving --group bigtable python -m uvicorn --factory serving.app:create_app --host 0.0.0.0 --port 8000 --reload
 ```
 
 - `GET /health` — Liveness health check.

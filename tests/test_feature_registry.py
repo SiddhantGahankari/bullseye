@@ -15,7 +15,6 @@ from features.registry.catalog import (
 )
 from features.registry.records import (
     FEATURE_GROUP_MARKET_MICROSTRUCTURE,
-    FEATURE_METADATA_FIELDS,
     FEATURE_VERSION,
 )
 from ingestion.models.events import QuoteEvent, TradeEvent
@@ -26,8 +25,12 @@ COMPUTED_AT = END + timedelta(milliseconds=150)
 
 
 def sample_window_result() -> WindowResult:
-    trade1 = TradeEvent("AAPL", Decimal("150.00"), 100, START + timedelta(seconds=10), "alpaca")
-    trade2 = TradeEvent("AAPL", Decimal("152.00"), 200, START + timedelta(seconds=40), "alpaca")
+    trade1 = TradeEvent(
+        "AAPL", Decimal("150.00"), 100, START + timedelta(seconds=10), "alpaca"
+    )
+    trade2 = TradeEvent(
+        "AAPL", Decimal("152.00"), 200, START + timedelta(seconds=40), "alpaca"
+    )
     quote = QuoteEvent(
         "AAPL",
         Decimal("151.80"),
@@ -78,7 +81,9 @@ class TestTransform:
         assert record.values["close_price"] == Decimal("152.00")
         assert record.values["high_price"] == Decimal("152.00")
         assert record.values["low_price"] == Decimal("150.00")
-        assert record.values["vwap"] == (Decimal("15000.00") + Decimal("30400.00")) / Decimal(300)
+        assert record.values["vwap"] == (
+            Decimal("15000.00") + Decimal("30400.00")
+        ) / Decimal(300)
         assert record.values["mid_price"] == Decimal("152.00")
         assert record.values["spread"] == Decimal("0.40")
         assert record.values["trade_intensity"] == 2 / 60.0

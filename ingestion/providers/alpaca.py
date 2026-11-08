@@ -443,7 +443,8 @@ class AlpacaWebSocketClient(BaseMarketDataClient):
         """Handle initial connection handshake."""
         items = self._coerce_to_dict_list(raw_msg)
         for it in items:
-            if it.get("T") == "connected":
+            # Alpaca sends {"T": "success", "msg": "connected"}.
+            if it.get("T") == "connected" or it.get("msg") == "connected":
                 logger.info("Alpaca stream handshake confirmed: %s", it.get("msg"))
                 return
             if it.get("T") == "error":

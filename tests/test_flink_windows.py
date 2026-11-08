@@ -69,6 +69,8 @@ def build_stream(envelopes: list[MarketEventEnvelope], *, pause_before: str | No
     config.set_integer("python.fn-execution.bundle.size", 1)
     env = StreamExecutionEnvironment.get_execution_environment(config)
     env.set_parallelism(1)
+    # Separate tasks, so the assigner can emit watermarks while pause() sleeps.
+    env.disable_operator_chaining()
     env.get_config().set_auto_watermark_interval(10)
 
     def pause(envelope: MarketEventEnvelope) -> MarketEventEnvelope:
@@ -82,7 +84,9 @@ def build_stream(envelopes: list[MarketEventEnvelope], *, pause_before: str | No
         Duration.of_millis(0)
     ).with_timestamp_assigner(EnvelopeTimestampAssigner())
     return (
-        env.from_collection(envelopes, type_info=Types.PICKLED_BYTE_ARRAY())
+        # Untyped, so elements stay pickled bytes: Flink 2.x's Java unpickler cannot
+        # rebuild datetime.timezone.
+        env.from_collection(envelopes)
         .map(pause, output_type=Types.PICKLED_BYTE_ARRAY())
         .assign_timestamps_and_watermarks(strategy)
     )

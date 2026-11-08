@@ -1,10 +1,8 @@
-"""Tests for Flink dead-letter routing and late/rejected event handling (no PyFlink required)."""
+"""Tests for Flink dead-letter routing of late and rejected events (no PyFlink)."""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock
-
-import pytest
 
 from ingestion.models import TradeEvent
 from processing.decoding import RejectedRow
@@ -36,7 +34,9 @@ class TestFormatDltPayload:
             fields={"symbol": "BAD", "event_id": "err-1"},
             reason="Invalid schema_version: 99",
         )
-        payload, reason, provider = format_dlt_payload(rejected, source_label="rejected")
+        payload, reason, provider = format_dlt_payload(
+            rejected, source_label="rejected"
+        )
 
         assert payload == {"symbol": "BAD", "event_id": "err-1"}
         assert "Invalid schema_version: 99" in reason
@@ -44,7 +44,9 @@ class TestFormatDltPayload:
 
     def test_format_late_envelope(self):
         envelope = make_envelope("AAPL")
-        payload, reason, provider = format_dlt_payload(envelope, source_label="late-sorter")
+        payload, reason, provider = format_dlt_payload(
+            envelope, source_label="late-sorter"
+        )
 
         assert payload["symbol"] == "AAPL"
         assert payload["event_id"] == "test-event-uuid-123"
@@ -105,7 +107,9 @@ class TestDeadLetterSinkLogic:
 
         # Must not raise and must log the failure
         logic.handle_record(envelope)
-        assert any("Failed to route item to DLT" in record.message for record in caplog.records)
+        assert any(
+            "Failed to route item to DLT" in record.message for record in caplog.records
+        )
 
     def test_flushes_publisher_on_close(self):
         mock_publisher = MagicMock()

@@ -50,7 +50,7 @@ def shuffled_within_bound(seed: int = 3) -> list[MarketEventEnvelope]:
 
 
 def run_ordering(envelopes: list[MarketEventEnvelope]) -> list[MarketEventEnvelope]:
-    from pyflink.common import Duration, Types, WatermarkStrategy
+    from pyflink.common import Duration, WatermarkStrategy
     from pyflink.datastream import StreamExecutionEnvironment
 
     from processing.job import order_by_event_time
@@ -61,9 +61,9 @@ def run_ordering(envelopes: list[MarketEventEnvelope]) -> list[MarketEventEnvelo
     strategy = WatermarkStrategy.for_bounded_out_of_orderness(
         Duration.of_millis(MAX_OUT_OF_ORDERNESS_MS)
     ).with_timestamp_assigner(EnvelopeTimestampAssigner())
-    stream = env.from_collection(
-        envelopes, type_info=Types.PICKLED_BYTE_ARRAY()
-    ).assign_timestamps_and_watermarks(strategy)
+    # Untyped, so elements stay pickled bytes: Flink 2.x's Java unpickler cannot
+    # rebuild datetime.timezone.
+    stream = env.from_collection(envelopes).assign_timestamps_and_watermarks(strategy)
 
     ordered, _ = order_by_event_time(stream)
     with ordered.execute_and_collect() as results:

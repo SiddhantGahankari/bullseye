@@ -48,7 +48,10 @@ def avro_type_to_sql(avro_type: Any) -> str:
 
     logical = avro_type.get("logicalType")
     if logical == "timestamp-micros":
-        return "TIMESTAMP(6) NOT NULL"
+        # Flink 2.2's avro format reads a raw long as epoch millis whatever the
+        # declared precision, so micros are read as plain BIGINT and converted in
+        # decode_row; rowtime_column_ddl derives event time from them.
+        return "BIGINT NOT NULL"
     if logical == "timestamp-millis":
         return "TIMESTAMP(3) NOT NULL"
     if logical == "decimal":
@@ -98,8 +101,6 @@ def build_source_ddl(
         "properties.auto.offset.reset": "earliest",
         "scan.startup.mode": startup_mode,
         "format": "avro",
-        # Keeps TIMESTAMP(6) <-> timestamp-micros, which the producer writes.
-        "avro.timestamp_mapping.legacy": "true",
     }
     if is_bounded:
         options["scan.bounded.mode"] = "latest-offset"

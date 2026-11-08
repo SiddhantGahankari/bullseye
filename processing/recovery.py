@@ -1,6 +1,5 @@
 """Dead-letter sink and routing functions for Flink side-outputs."""
 
-import json
 import logging
 from typing import Any
 

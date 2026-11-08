@@ -1,14 +1,10 @@
-"""Reconciliation utility comparing Bigtable latest values with BigQuery historical records."""
+"""Compares Bigtable latest values with BigQuery historical records."""
 
-from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
-from decimal import Decimal
 from typing import Any
 
 from features.registry.records import (
     FEATURE_GROUP_MARKET_MICROSTRUCTURE,
-    FEATURE_METADATA_FIELDS,
     FEATURE_VERSION,
     FeatureRecord,
 )
@@ -22,7 +18,8 @@ class Discrepancy:
 
     Attributes:
         symbol: Ticker symbol.
-        kind: 'missing_in_bigquery', 'missing_in_bigtable', 'timestamp_mismatch', or 'value_mismatch'.
+        kind: 'missing_in_bigquery', 'missing_in_bigtable', 'timestamp_mismatch',
+            or 'value_mismatch'.
         feature_name: Name of the feature if discrepancy is value-specific, or None.
         bigtable_value: The value or timestamp observed in Bigtable.
         bigquery_value: The value or timestamp observed in BigQuery.
@@ -62,7 +59,7 @@ def compare_records(
     bt_record: FeatureRecord | None,
     bq_record: FeatureRecord | None,
 ) -> list[Discrepancy]:
-    """Compare a symbol's record from Bigtable with its newest counterpart in BigQuery."""
+    """Compare a symbol's Bigtable record with its newest BigQuery counterpart."""
     discrepancies: list[Discrepancy] = []
 
     if bt_record is None and bq_record is None:
@@ -142,7 +139,10 @@ def compare_records(
                     feature_name=feat,
                     bigtable_value=bt_val,
                     bigquery_value=bq_val,
-                    description=f"Value mismatch for {symbol}.{feat}: BT={bt_val!r} != BQ={bq_val!r}",
+                    description=(
+                        f"Value mismatch for {symbol}.{feat}: "
+                        f"BT={bt_val!r} != BQ={bq_val!r}"
+                    ),
                 )
             )
 
@@ -150,7 +150,7 @@ def compare_records(
 
 
 class StorageReconciler:
-    """Audits consistency between Bigtable online values and BigQuery historical snapshots."""
+    """Audits consistency between Bigtable online values and BigQuery history."""
 
     def __init__(
         self,
@@ -167,7 +167,7 @@ class StorageReconciler:
         feature_group: str = FEATURE_GROUP_MARKET_MICROSTRUCTURE,
         feature_version: int = FEATURE_VERSION,
     ) -> list[Discrepancy]:
-        """Audit a single symbol by reading Bigtable and comparing with supplied BigQuery record."""
+        """Audit one symbol: compare its Bigtable record with the given BigQuery one."""
         bt_record = self._online_store.read_latest(
             symbol,
             feature_group=feature_group,

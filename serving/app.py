@@ -8,10 +8,9 @@ from typing import Any
 from features.registry.records import (
     FEATURE_GROUP_MARKET_MICROSTRUCTURE,
     FEATURE_VERSION,
-    FeatureRecord,
 )
 from storage.bigtable_store import OnlineFeatureStore
-from storage.settings import BigtableSettings, load_bigtable_settings
+from storage.settings import load_bigtable_settings
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +22,8 @@ def create_app(
     """Create and configure the FastAPI application.
 
     Args:
-        store: OnlineFeatureStore instance. If None, lazily initialized from environment.
+        store: OnlineFeatureStore instance. If None, created lazily from the
+            environment.
         clock: Optional clock callable for deterministic testing.
     """
     from fastapi import FastAPI, HTTPException, Path, Query, status
@@ -51,11 +51,17 @@ def create_app(
             try:
                 settings = load_bigtable_settings()
             except ValueError as val_err:
-                logger.error("Configuration error loading Bigtable settings: %s", val_err)
-                raise RuntimeError(f"Bigtable configuration missing: {val_err}") from val_err
+                logger.error(
+                    "Configuration error loading Bigtable settings: %s", val_err
+                )
+                raise RuntimeError(
+                    f"Bigtable configuration missing: {val_err}"
+                ) from val_err
             except Exception as err:
                 logger.error("Failed to load Bigtable settings: %s", err)
-                raise RuntimeError(f"Failed to load Bigtable configuration: {err}") from err
+                raise RuntimeError(
+                    f"Failed to load Bigtable configuration: {err}"
+                ) from err
 
             from storage.bigtable_store import create_online_store
 
@@ -63,7 +69,9 @@ def create_app(
                 store = create_online_store(settings)
             except Exception as err:
                 logger.error("Failed to initialize Bigtable store client: %s", err)
-                raise RuntimeError(f"Bigtable client initialization error: {err}") from err
+                raise RuntimeError(
+                    f"Bigtable client initialization error: {err}"
+                ) from err
         return store
 
     @app.get("/health", tags=["Observability"])
@@ -77,7 +85,7 @@ def create_app(
         try:
             s = get_store()
             # Perform a test probe to check table accessibility
-            # Query an empty probe key to test client/credentials/instance/table connectivity
+            # Read a probe key to test client, credentials, instance and table
             probe_symbol = "PROBE"
             s.read_latest(probe_symbol)
 
@@ -106,7 +114,7 @@ def create_app(
             ...,
             min_length=1,
             max_length=10,
-            regex="^[A-Za-z0-9.]+$",
+            pattern="^[A-Za-z0-9.]+$",
             description="Stock ticker symbol (e.g. AAPL, MSFT)",
         ),
         feature_group: str = Query(
@@ -130,7 +138,11 @@ def create_app(
         try:
             s = get_store()
         except RuntimeError as cfg_err:
-            logger.error("Database connection unavailable for request %s: %s", clean_symbol, cfg_err)
+            logger.error(
+                "Database connection unavailable for request %s: %s",
+                clean_symbol,
+                cfg_err,
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(cfg_err),
@@ -143,13 +155,20 @@ def create_app(
                 feature_version=feature_version,
             )
         except ValueError as val_err:
-            logger.warning("Invalid request parameters for %s: %s", clean_symbol, val_err)
+            logger.warning(
+                "Invalid request parameters for %s: %s", clean_symbol, val_err
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=str(val_err),
             ) from val_err
         except Exception as err:
-            logger.error("Failed to read features from Bigtable for %s: %s", clean_symbol, err, exc_info=True)
+            logger.error(
+                "Failed to read features from Bigtable for %s: %s",
+                clean_symbol,
+                err,
+                exc_info=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"Bigtable service error while reading {clean_symbol}: {err}",
@@ -181,7 +200,9 @@ def create_app(
         try:
             request = BatchFeatureRequest(
                 symbols=payload.get("symbols", []),
-                feature_group=payload.get("feature_group", FEATURE_GROUP_MARKET_MICROSTRUCTURE),
+                feature_group=payload.get(
+                    "feature_group", FEATURE_GROUP_MARKET_MICROSTRUCTURE
+                ),
                 feature_version=payload.get("feature_version", FEATURE_VERSION),
                 max_staleness_seconds=payload.get("max_staleness_seconds"),
             )
@@ -194,7 +215,9 @@ def create_app(
         try:
             s = get_store()
         except RuntimeError as cfg_err:
-            logger.error("Database connection unavailable for batch request: %s", cfg_err)
+            logger.error(
+                "Database connection unavailable for batch request: %s", cfg_err
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(cfg_err),
@@ -237,4 +260,3 @@ def create_app(
         return response.to_dict()
 
     return app
-

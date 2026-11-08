@@ -5,13 +5,15 @@ These are pure functions with no PyFlink import, so they are tested without a JD
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from streaming.serialization import MarketEventEnvelope, from_avro_record
 
-# Flink TIMESTAMP columns arrive as naive datetimes holding the UTC value.
+# The source reads these as epoch microseconds (see processing.source). Naive
+# datetimes, as Flink gives TIMESTAMP columns, are taken to hold UTC.
 _TIMESTAMP_FIELDS = ("event_time", "ingested_at")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +35,8 @@ class RejectedRow:
 
 
 def _as_utc(value: Any) -> Any:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return _EPOCH + timedelta(microseconds=value)
     if isinstance(value, datetime) and value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value

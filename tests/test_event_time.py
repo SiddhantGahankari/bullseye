@@ -59,7 +59,7 @@ class TestIntervalLiteral:
 class TestDdlFragments:
     def test_rowtime_is_millisecond_cast_of_event_time(self):
         assert rowtime_column_ddl() == (
-            f"`{ROWTIME_COLUMN}` AS CAST(`event_time` AS TIMESTAMP(3))"
+            f"`{ROWTIME_COLUMN}` AS TO_TIMESTAMP_LTZ(`event_time` / 1000, 3)"
         )
 
     def test_watermark_trails_rowtime_by_bound(self):

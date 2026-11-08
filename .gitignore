@@ -61,6 +61,9 @@ scratch/
 # Flink connector jars, downloaded by scripts/fetch_flink_jars.sh
 jars/
 
+# Flink checkpoints written by the local job
+checkpoints/
+
 # Environment variables and secrets
 .env
 .env.*

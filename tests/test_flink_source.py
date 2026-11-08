@@ -29,7 +29,7 @@ class TestAvroTypeToSql:
             ("string", "STRING NOT NULL"),
             (
                 {"type": "long", "logicalType": "timestamp-micros"},
-                "TIMESTAMP(6) NOT NULL",
+                "BIGINT NOT NULL",
             ),
             (
                 {"type": "long", "logicalType": "timestamp-millis"},
@@ -93,7 +93,8 @@ class TestBuildColumns:
         columns = build_columns()
 
         assert "`price` DECIMAL(18, 8)" in columns
-        assert "`event_time` TIMESTAMP(6) NOT NULL" in columns
+        # Micros stay exact as BIGINT; decode_row turns them into datetimes.
+        assert "`event_time` BIGINT NOT NULL" in columns
 
 
 class TestBuildSourceDdl:

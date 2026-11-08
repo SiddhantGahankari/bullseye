@@ -9,6 +9,7 @@ from streaming.serialization import MarketEventEnvelope, to_avro_record
 
 EVENT_TIME = datetime(2026, 8, 31, 14, 30, 0, 123456, tzinfo=UTC)
 INGESTED_AT = EVENT_TIME + timedelta(milliseconds=3)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 TRADE = TradeEvent(
     symbol="AAPL",
     price=Decimal("185.10"),
@@ -28,10 +29,10 @@ QUOTE = QuoteEvent(
 
 
 def flink_row(event, event_id: str = "event-1") -> dict:
-    """Mimic a source row: Flink gives TIMESTAMP columns as naive UTC datetimes."""
+    """Mimic a source row: timestamps arrive as BIGINT epoch microseconds."""
     record = to_avro_record(event, event_id=event_id, ingested_at=INGESTED_AT)
-    record["event_time"] = record["event_time"].replace(tzinfo=None)
-    record["ingested_at"] = record["ingested_at"].replace(tzinfo=None)
+    for name in ("event_time", "ingested_at"):
+        record[name] = (record[name] - EPOCH) // timedelta(microseconds=1)
     return record
 
 
@@ -95,4 +96,4 @@ def test_rejected_row_keeps_original_values():
     result = decode_row(row)
 
     assert result.fields == row
-    assert result.fields["event_time"].tzinfo is None
+    assert isinstance(result.fields["event_time"], int)  # as read, not converted

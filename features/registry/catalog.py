@@ -1,4 +1,4 @@
-"""Lightweight feature registry for feature definitions, types, descriptions, and versions."""
+"""Lightweight registry of feature definitions, types, descriptions and versions."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -81,7 +81,8 @@ class FeatureRegistry:
         key = (group.name, group.version)
         if key in self._groups:
             raise ValueError(
-                f"Feature group {group.name!r} version {group.version} already registered"
+                f"Feature group {group.name!r} version {group.version} "
+                "already registered"
             )
         self._groups[key] = group
 

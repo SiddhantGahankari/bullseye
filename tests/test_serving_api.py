@@ -1,4 +1,4 @@
-"""Tests for the FastAPI serving endpoints using mocked OnlineFeatureStore and FastAPI TestClient."""
+"""Tests for the serving endpoints with a mocked OnlineFeatureStore and TestClient."""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -77,7 +77,9 @@ def test_api_readiness_endpoint_failure_when_bigtable_unreachable(mock_store):
 
     from serving.app import create_app
 
-    mock_store.read_latest.side_effect = ConnectionError("Could not reach Bigtable endpoint")
+    mock_store.read_latest.side_effect = ConnectionError(
+        "Could not reach Bigtable endpoint"
+    )
 
     app = create_app(store=mock_store, clock=lambda: NOW)
     client = TestClient(app)
@@ -150,7 +152,7 @@ def test_api_get_features_missing_returns_404(mock_store):
     app = create_app(store=mock_store, clock=lambda: NOW)
     client = TestClient(app)
 
-    response = client.get("/features/NONEXISTENT")
+    response = client.get("/features/NOSUCH")  # within the 10-char limit
     assert response.status_code == 404
     assert "No features found" in response.json()["detail"]
 
@@ -182,7 +184,9 @@ def test_api_get_features_batch(mock_store):
     from serving.app import create_app
 
     rec_aapl = make_record("AAPL")
-    mock_store.read_latest.side_effect = lambda symbol, **kw: rec_aapl if symbol == "AAPL" else None
+    mock_store.read_latest.side_effect = lambda symbol, **kw: (
+        rec_aapl if symbol == "AAPL" else None
+    )
 
     app = create_app(store=mock_store, clock=lambda: NOW)
     client = TestClient(app)

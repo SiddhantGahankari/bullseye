@@ -3,7 +3,6 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-import requests
 
 from dashboard.client import ServingApiClient, ServingClientConfig
 
@@ -17,7 +16,10 @@ def test_client_health_check(client):
     with patch.object(client.session, "get") as mock_get:
         mock_resp = MagicMock()
         mock_resp.status_code = 200
-        mock_resp.json.return_value = {"status": "ok", "service": "bullseye-serving-api"}
+        mock_resp.json.return_value = {
+            "status": "ok",
+            "service": "bullseye-serving-api",
+        }
         mock_get.return_value = mock_resp
 
         data = client.check_health()
@@ -54,7 +56,11 @@ def test_client_get_features_success(client):
         assert data["values"]["vwap"] == 150.25
         mock_get.assert_called_once_with(
             "http://testserver:8000/features/AAPL",
-            params={"feature_group": "market_microstructure", "feature_version": 1, "max_staleness": 30.0},
+            params={
+                "feature_group": "market_microstructure",
+                "feature_version": 1,
+                "max_staleness": 30.0,
+            },
             timeout=3.0,
         )
 

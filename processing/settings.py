@@ -44,15 +44,17 @@ class FlinkSettings:
         parallelism: Default operator parallelism.
         checkpoint_interval_ms: How often to checkpoint, which is also how often
             Kafka offsets are committed.
-        checkpoint_timeout_ms: How long a checkpoint has to complete before being discarded.
+        checkpoint_timeout_ms: How long a checkpoint may take before it is discarded.
         min_pause_between_checkpoints_ms: Minimal pause between checkpoint attempts.
         checkpoint_storage_dir: Durable storage directory URI or path for checkpoints.
         state_backend: Flink state backend ('hashmap' or 'rocksdb').
         restart_attempts: Maximum consecutive restart attempts before failing.
         restart_delay_ms: Backoff delay between restart attempts in milliseconds.
         max_out_of_orderness_ms: Event-time watermark lag behind the newest timestamp.
-        allowed_lateness_ms: How long after watermark passes a window continues accepting events.
-        source_idle_timeout_ms: Timeout after which an idle Kafka partition stops holding back watermarks.
+        allowed_lateness_ms: How long a window keeps accepting events after the
+            watermark passes it.
+        source_idle_timeout_ms: After this long idle, a Kafka partition stops
+            holding back the watermark.
         jars_dir: Folder holding the connector jars from fetch_flink_jars.sh.
     """
 
@@ -112,10 +114,14 @@ def load_flink_settings(env_file: str | Path = DEFAULT_ENV_FILE) -> FlinkSetting
 
     state_backend = read("FLINK_STATE_BACKEND") or DEFAULT_STATE_BACKEND
     if state_backend not in ("hashmap", "rocksdb"):
-        raise ValueError(f"FLINK_STATE_BACKEND must be 'hashmap' or 'rocksdb', got {state_backend!r}")
+        raise ValueError(
+            f"FLINK_STATE_BACKEND must be 'hashmap' or 'rocksdb', got {state_backend!r}"
+        )
 
     # Resolve durable checkpoint storage dir (if relative, make it absolute or URI)
-    raw_storage_dir = read("FLINK_CHECKPOINT_STORAGE_DIR") or DEFAULT_CHECKPOINT_STORAGE_DIR
+    raw_storage_dir = (
+        read("FLINK_CHECKPOINT_STORAGE_DIR") or DEFAULT_CHECKPOINT_STORAGE_DIR
+    )
     if not raw_storage_dir.startswith(("file://", "hdfs://", "s3://", "gs://")):
         path = Path(raw_storage_dir)
         if not path.is_absolute():
@@ -137,12 +143,17 @@ def load_flink_settings(env_file: str | Path = DEFAULT_ENV_FILE) -> FlinkSetting
             "FLINK_CHECKPOINT_TIMEOUT_MS", DEFAULT_CHECKPOINT_TIMEOUT_MS
         ),
         min_pause_between_checkpoints_ms=read_non_negative_int(
-            "FLINK_MIN_PAUSE_BETWEEN_CHECKPOINTS_MS", DEFAULT_MIN_PAUSE_BETWEEN_CHECKPOINTS_MS
+            "FLINK_MIN_PAUSE_BETWEEN_CHECKPOINTS_MS",
+            DEFAULT_MIN_PAUSE_BETWEEN_CHECKPOINTS_MS,
         ),
         checkpoint_storage_dir=checkpoint_storage_dir,
         state_backend=state_backend,
-        restart_attempts=read_positive_int("FLINK_RESTART_ATTEMPTS", DEFAULT_RESTART_ATTEMPTS),
-        restart_delay_ms=read_non_negative_int("FLINK_RESTART_DELAY_MS", DEFAULT_RESTART_DELAY_MS),
+        restart_attempts=read_positive_int(
+            "FLINK_RESTART_ATTEMPTS", DEFAULT_RESTART_ATTEMPTS
+        ),
+        restart_delay_ms=read_non_negative_int(
+            "FLINK_RESTART_DELAY_MS", DEFAULT_RESTART_DELAY_MS
+        ),
         max_out_of_orderness_ms=read_non_negative_int(
             "FLINK_MAX_OUT_OF_ORDERNESS_MS", DEFAULT_MAX_OUT_OF_ORDERNESS_MS
         ),

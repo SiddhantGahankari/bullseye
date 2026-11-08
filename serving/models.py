@@ -4,13 +4,12 @@ Implemented using standard library dataclasses so it has no mandatory third-part
 runtime dependency, with clean JSON serialization and validation.
 """
 
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from features.registry.records import FeatureRecord, FeatureValue
+from features.registry.records import FeatureRecord
 
 
 @dataclass(frozen=True, slots=True)

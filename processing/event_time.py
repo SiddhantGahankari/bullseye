@@ -15,7 +15,8 @@ from streaming.serialization import MarketEventEnvelope
 MAX_OUT_OF_ORDERNESS_MS = 2_000
 SOURCE_IDLE_TIMEOUT_MS = 5_000
 
-# Flink's watermark column must be TIMESTAMP(3), so it is derived from event_time.
+# Flink's watermark column must be millisecond precision, so it is derived from
+# event_time, which the source reads as epoch microseconds (BIGINT).
 ROWTIME_COLUMN = "rowtime"
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -31,7 +32,7 @@ def interval_literal(milliseconds: int) -> str:
 
 def rowtime_column_ddl() -> str:
     """Return the computed column that carries event time at millisecond precision."""
-    return f"`{ROWTIME_COLUMN}` AS CAST(`event_time` AS TIMESTAMP(3))"
+    return f"`{ROWTIME_COLUMN}` AS TO_TIMESTAMP_LTZ(`event_time` / 1000, 3)"
 
 
 def watermark_ddl(max_out_of_orderness_ms: int = MAX_OUT_OF_ORDERNESS_MS) -> str:
