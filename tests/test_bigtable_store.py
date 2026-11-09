@@ -49,6 +49,7 @@ class FakeTable:
         self.stored: dict[bytes, dict] = {}
         self.batch_sizes: list[int] = []
         self.filters: list = []
+        self.read_rows_calls = 0
         # One list of statuses per call; calls beyond these succeed.
         self._statuses = list(statuses or [])
 
@@ -81,6 +82,21 @@ class FakeTable:
         if row_key not in self.stored:
             return None
         return SimpleNamespace(cells=self.stored[row_key])
+
+    def read_rows(self, *, row_set=None, filter_=None):
+        self.filters.append(filter_)
+        self.read_rows_calls += 1
+        for key in row_set.keys:
+            if key in self.stored:
+                yield SimpleNamespace(row_key=key, cells=self.stored[key])
+
+
+class FakeRowSet:
+    def __init__(self) -> None:
+        self.keys: list[bytes] = []
+
+    def add_row_key(self, key: bytes) -> None:
+        self.keys.append(key)
 
 
 def make_record(
@@ -253,6 +269,28 @@ class TestReadLatest:
         OnlineFeatureStore(table, latest_filter=marker).read_latest("AAPL")
 
         assert table.filters == [marker]
+
+
+class TestReadLatestMany:
+    def test_reads_every_symbol_in_one_request(self):
+        table = FakeTable()
+        store = OnlineFeatureStore(table, clock=lambda: NOW, row_set_factory=FakeRowSet)
+        aapl, msft = store.write([make_record("AAPL"), make_record("MSFT", vwap="7")])
+        result = store.read_latest_many(["AAPL", "msft", "NVDA"])
+        assert table.read_rows_calls == 1
+        assert result == {"AAPL": aapl, "MSFT": msft, "NVDA": None}
+
+    def test_duplicates_are_read_once(self):
+        store = OnlineFeatureStore(FakeTable(), row_set_factory=FakeRowSet)
+        assert list(store.read_latest_many(["AAPL", "aapl"])) == ["AAPL"]
+
+    def test_without_a_row_set_factory_reads_rows_one_by_one(self):
+        table = FakeTable()
+        store = make_store(table)
+        (written,) = store.write([make_record("AAPL")])
+        result = store.read_latest_many(["AAPL", "MSFT"])
+        assert result == {"AAPL": written, "MSFT": None}
+        assert table.read_rows_calls == 0
 
 
 class TestSettings:

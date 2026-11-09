@@ -1,7 +1,7 @@
 """Writes feature records to Bigtable and reads each symbol's latest values.
 
 google-cloud-bigtable is an optional dependency (``uv sync --group bigtable``), so it
-is imported inside create_online_store. The store takes any table with the same three
+is imported inside create_online_store. The store takes any table with the same
 methods, which is how the tests run without Bigtable.
 
 Terraform creates the table, because the services' Bigtable roles cannot.
@@ -37,6 +37,10 @@ class BigtableTable(Protocol):
 
     def read_row(self, row_key: bytes, filter_: Any = None) -> Any: ...
 
+    def read_rows(
+        self, *, row_set: Any = None, filter_: Any = None
+    ) -> Iterable[Any]: ...
+
 
 class BigtableWriteError(Exception):
     """Bigtable did not accept some rows.
@@ -69,13 +73,16 @@ def create_online_store(settings: BigtableSettings) -> "OnlineFeatureStore":
     """
     from google.cloud.bigtable import Client
     from google.cloud.bigtable.row_filters import CellsColumnLimitFilter
+    from google.cloud.bigtable.row_set import RowSet
 
     table = (
         Client(project=settings.project)
         .instance(settings.instance)
         .table(settings.table)
     )
-    return OnlineFeatureStore(table, latest_filter=CellsColumnLimitFilter(1))
+    return OnlineFeatureStore(
+        table, latest_filter=CellsColumnLimitFilter(1), row_set_factory=RowSet
+    )
 
 
 def _utc_now() -> datetime:
@@ -91,6 +98,7 @@ class OnlineFeatureStore:
         *,
         latest_filter: Any = None,
         clock: Clock = _utc_now,
+        row_set_factory: Callable[[], Any] | None = None,
     ) -> None:
         """Create a store.
 
@@ -99,10 +107,14 @@ class OnlineFeatureStore:
             latest_filter: Limits a read to each column's newest cell. Results are the
                 same without it, but reads return more data.
             clock: Returns the current UTC time.
+            row_set_factory: Makes an empty google.cloud.bigtable RowSet, so that
+                read_latest_many fetches every row in one request. Without it,
+                read_latest_many reads the rows one by one.
         """
         self._table = table
         self._latest_filter = latest_filter
         self._clock = clock
+        self._row_set_factory = row_set_factory
 
     def _stamp_available(self, record: FeatureRecord) -> FeatureRecord:
         # max() because a clock that stepped back must not make the record invalid.
@@ -175,3 +187,49 @@ class OnlineFeatureStore:
             feature_version=feature_version,
             cells=row.cells,
         )
+
+    def read_latest_many(
+        self,
+        symbols: Iterable[str],
+        *,
+        feature_group: str = FEATURE_GROUP_MARKET_MICROSTRUCTURE,
+        feature_version: int = FEATURE_VERSION,
+    ) -> dict[str, FeatureRecord | None]:
+        """Return each symbol's newest record (None if nothing was written).
+
+        All rows come back in one Bigtable request, so a watchlist costs one round
+        trip instead of one per symbol.
+
+        Raises:
+            ValueError: If a symbol or the group contains "#", or a row was not
+                written by this store.
+        """
+        wanted = list(dict.fromkeys(symbol.upper() for symbol in symbols))
+        if self._row_set_factory is None:
+            return {
+                symbol: self.read_latest(
+                    symbol, feature_group=feature_group, feature_version=feature_version
+                )
+                for symbol in wanted
+            }
+        keys = {
+            build_row_key(
+                symbol=symbol,
+                feature_group=feature_group,
+                feature_version=feature_version,
+            ): symbol
+            for symbol in wanted
+        }
+        row_set = self._row_set_factory()
+        for key in keys:
+            row_set.add_row_key(key)
+        results: dict[str, FeatureRecord | None] = dict.fromkeys(wanted)
+        for row in self._table.read_rows(row_set=row_set, filter_=self._latest_filter):
+            symbol = keys[row.row_key]
+            results[symbol] = from_online_cells(
+                symbol=symbol,
+                feature_group=feature_group,
+                feature_version=feature_version,
+                cells=row.cells,
+            )
+        return results

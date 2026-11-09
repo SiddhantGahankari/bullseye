@@ -184,9 +184,7 @@ def test_api_get_features_batch(mock_store):
     from serving.app import create_app
 
     rec_aapl = make_record("AAPL")
-    mock_store.read_latest.side_effect = lambda symbol, **kw: (
-        rec_aapl if symbol == "AAPL" else None
-    )
+    mock_store.read_latest_many.return_value = {"AAPL": rec_aapl, "MSFT": None}
 
     app = create_app(store=mock_store, clock=lambda: NOW)
     client = TestClient(app)
@@ -200,3 +198,44 @@ def test_api_get_features_batch(mock_store):
     assert data["missing_count"] == 1
     assert data["results"]["AAPL"]["symbol"] == "AAPL"
     assert data["results"]["MSFT"] is None
+
+
+def test_api_get_features_batch_uses_one_read(mock_store):
+    try:
+        from fastapi.testclient import TestClient
+    except ImportError:
+        pytest.skip("fastapi or starlette not installed")
+
+    from serving.app import create_app
+
+    mock_store.read_latest_many.return_value = {"AAPL": None, "MSFT": None}
+    client = TestClient(create_app(store=mock_store, clock=lambda: NOW))
+
+    client.post("/features/batch", json={"symbols": ["AAPL", "MSFT"]})
+    mock_store.read_latest_many.assert_called_once()
+    mock_store.read_latest.assert_not_called()
+
+
+def test_api_get_features_batch_falls_back_per_symbol(mock_store):
+    try:
+        from fastapi.testclient import TestClient
+    except ImportError:
+        pytest.skip("fastapi or starlette not installed")
+
+    from serving.app import create_app
+
+    rec_aapl = make_record("AAPL")
+    mock_store.read_latest_many.side_effect = ValueError("unreadable row")
+
+    def read_latest(symbol, **kw):
+        if symbol == "MSFT":
+            raise ValueError("unreadable row")
+        return rec_aapl
+
+    mock_store.read_latest.side_effect = read_latest
+    client = TestClient(create_app(store=mock_store, clock=lambda: NOW))
+
+    data = client.post("/features/batch", json={"symbols": ["AAPL", "MSFT"]}).json()
+    assert data["results"]["AAPL"]["symbol"] == "AAPL"
+    assert data["results"]["MSFT"] is None
+    assert data["missing_count"] == 1

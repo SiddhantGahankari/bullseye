@@ -3,7 +3,8 @@
 Usage: python scripts/run_ingestion.py [SYMBOL ...]
 
 Without symbols it subscribes to FAKEPACA on Alpaca's test feed (.../v2/test),
-and to AAPL and MSFT otherwise. Ctrl+C flushes Kafka before exiting.
+and otherwise to the eight DEFAULT_SYMBOLS in config/settings.py.
+Ctrl+C flushes Kafka before exiting.
 """
 
 import asyncio
@@ -11,6 +12,7 @@ import logging
 import sys
 
 from config import load_settings
+from config.settings import DEFAULT_SYMBOLS
 from ingestion.providers import AlpacaWebSocketClient
 from streaming import DeadLetterPublisher, MarketEventProducer, ensure_topics
 
@@ -20,7 +22,7 @@ PROVIDER = "alpaca"
 def default_symbols(feed_url: str | None) -> list[str]:
     if (feed_url or "").rstrip("/").endswith("/v2/test"):
         return ["FAKEPACA"]
-    return ["AAPL", "MSFT"]
+    return list(DEFAULT_SYMBOLS)
 
 
 async def main(symbols: list[str]) -> None:

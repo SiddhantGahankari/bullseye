@@ -16,6 +16,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from config.settings import DEFAULT_SYMBOLS
 from dashboard.analytics import (
     add_metrics,
     drawdown_series,
@@ -28,7 +29,7 @@ from dashboard.client import ServingApiClient, ServingClientConfig
 from dashboard.history import build_history_query, run_history_query
 
 DEFAULT_API_URL = os.environ.get("BULLSEYE_SERVING_API_URL", "http://localhost:8000")
-DEFAULT_WATCHLIST = "AAPL, MSFT, NVDA, TSLA, AMZN, GOOGL, META, AMD"
+DEFAULT_WATCHLIST = ", ".join(DEFAULT_SYMBOLS)  # the symbols ingestion streams
 HISTORY_LIMIT = 500  # snapshots kept per session for the live view
 HISTORY_RANGES = {
     "15 min": timedelta(minutes=15),
@@ -400,8 +401,7 @@ def api_status(client: ServingApiClient) -> tuple[str, str, float | None]:
     """Return (label, pill kind, round-trip ms) for the data feed."""
     try:
         start = time.perf_counter()
-        client.check_health()
-        ready = client.check_ready()
+        ready = client.check_ready()  # /ready also proves the API is alive
         rtt = (time.perf_counter() - start) * 1000
         if ready.get("status") == "ready":
             return "Live data", "ok", rtt
@@ -471,7 +471,7 @@ def top_list(df: pd.DataFrame, col: str, title: str, ascending: bool, fmt) -> No
     st.dataframe(
         pd.DataFrame({"Symbol": rows["symbol"], label(col): rows[col].map(fmt)}),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )
 
 
@@ -518,7 +518,7 @@ def tab_overview(client: ServingApiClient, opts: dict) -> None:
     if not live.empty and {"change_pct", "dollar_volume"} <= set(live):
         st.markdown("##### Market map")
         st.caption("Tile color: change in the latest window. Order: largest $ volume first.")
-        st.altair_chart(market_map(live), use_container_width=True)
+        st.altair_chart(market_map(live), width="stretch")
 
         st.markdown("##### Leaders")
         t = st.columns(4)
@@ -584,7 +584,7 @@ def tab_overview(client: ServingApiClient, opts: dict) -> None:
     st.dataframe(
         styled_table(table),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         column_config=column_config(table.columns),
     )
     st.download_button("Download CSV", view.to_csv(index=False), "bullseye_watchlist.csv", "text/csv")
@@ -694,15 +694,16 @@ def tab_overview(client: ServingApiClient, opts: dict) -> None:
                 tooltip=["status", "count"],
             )
         )
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
 
 # ---------------------------------------------------------------- symbol detail
 
 
-def tab_symbol(client: ServingApiClient, opts: dict) -> None:
-    c1, c2 = st.columns([2, 5])
-    symbol = c1.selectbox(
+def pick_symbol(opts: dict) -> str:
+    """The symbol picker. It sits outside the live fragments, so a new pick
+    redraws both the live values and the stored-history chart."""
+    symbol = st.selectbox(
         "Symbol",
         opts["watchlist"],
         accept_new_options=True,
@@ -710,7 +711,10 @@ def tab_symbol(client: ServingApiClient, opts: dict) -> None:
         bind=URL,
         help="Pick from the watchlist or type any other ticker",
     )
-    symbol = (symbol or "").strip().upper()
+    return (symbol or "").strip().upper()
+
+
+def tab_symbol(client: ServingApiClient, opts: dict, symbol: str) -> None:
     if not symbol:
         st.info("Pick or type a symbol.")
         return
@@ -734,12 +738,13 @@ def tab_symbol(client: ServingApiClient, opts: dict) -> None:
     g = row.get
     alerts = alert_reasons(df, **opts["limits"]).iloc[0]
     status = pill("STALE", "warn") if record.get("is_stale") else pill("FRESH", "ok")
+    c2 = st.container()
     if alerts:
         status += pill(f"Alert: {alerts}", "err")
     ts = pd.to_datetime(record.get("feature_timestamp"), utc=True, errors="coerce")
     ts_txt = ts.tz_convert("America/New_York").strftime("%Y-%m-%d %H:%M:%S ET") if pd.notna(ts) else "N/A"
     c2.markdown(
-        f"<div style='margin-top:1.9rem'>{status} &nbsp;Window ending {ts_txt}, "
+        f"<div>{status} &nbsp;Window ending {ts_txt}, "
         f"data age {record.get('freshness_seconds', 0):.1f}s</div>",
         unsafe_allow_html=True,
     )
@@ -797,7 +802,7 @@ def tab_symbol(client: ServingApiClient, opts: dict) -> None:
                     color=alt.Color("level:N", legend=None),
                     tooltip=["level", alt.Tooltip("price:Q", format="$,.4f")],
                 ),
-                use_container_width=True,
+                width="stretch",
             )
         pos = g("range_position")
         if pd.notna(pos):
@@ -812,16 +817,27 @@ def tab_symbol(client: ServingApiClient, opts: dict) -> None:
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and pd.notna(v)
             ]
         )
-        st.dataframe(table, hide_index=True, use_container_width=True, height=330)
+        st.dataframe(table, hide_index=True, width="stretch", height=330)
 
+    with st.expander("Raw API response"):
+        st.json(record)
+
+
+def symbol_history(opts: dict, symbol: str) -> None:
+    """Last hour from BigQuery. Its own slow fragment, so a BigQuery query (a
+    second or more) never holds up the live values above it."""
+    if not symbol:
+        return
     st.markdown("##### Last hour")
     hist = fetch_history([symbol], "1 hour", opts, quiet=True)
     if hist is not None and not hist.empty and {"open_price", "close_price"} <= set(hist):
-        st.altair_chart(price_chart(hist, ["VWAP"], height=240), use_container_width=True)
+        # Thousands of 2 s windows per hour: keep about 360 points so the chart stays quick.
+        step = max(1, len(hist) // 360)
+        st.altair_chart(
+            price_chart(hist.iloc[::step], ["VWAP"], height=240), width="stretch"
+        )
     elif hist is not None:
         st.caption(f"No stored windows for {symbol} in the last hour.")
-    with st.expander("Raw API response"):
-        st.json(record)
 
 
 # ---------------------------------------------------------------- history and analytics
@@ -840,7 +856,7 @@ def history_price(df: pd.DataFrame, symbols: list[str]) -> None:
         )
         data = df[["feature_timestamp", "symbol", metric]].dropna()
         st.altair_chart(
-            line_chart(data, "feature_timestamp", metric, None, rebase), use_container_width=True
+            line_chart(data, "feature_timestamp", metric, None, rebase), width="stretch"
         )
         return
     sym = b.selectbox("Symbol", symbols, key="candle_sym")
@@ -856,7 +872,7 @@ def history_price(df: pd.DataFrame, symbols: list[str]) -> None:
     if not {"open_price", "high_price", "low_price", "close_price"} <= set(data):
         st.warning("Candles need open, high, low and close, which this feature group lacks.")
         return
-    st.altair_chart(price_chart(data, overlays or []), use_container_width=True)
+    st.altair_chart(price_chart(data, overlays or []), width="stretch")
 
 
 def history_risk(df: pd.DataFrame, symbols: list[str]) -> None:
@@ -873,7 +889,7 @@ def history_risk(df: pd.DataFrame, symbols: list[str]) -> None:
     st.dataframe(
         styled_table(summary),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         column_config=column_config(summary.columns),
     )
     prices = price_matrix(df)
@@ -901,7 +917,7 @@ def history_risk(df: pd.DataFrame, symbols: list[str]) -> None:
                 ],
             )
             .interactive(),
-            use_container_width=True,
+            width="stretch",
         )
     with right:
         st.markdown("##### Drawdown from peak")
@@ -920,7 +936,7 @@ def history_risk(df: pd.DataFrame, symbols: list[str]) -> None:
                 ],
             )
             .interactive(),
-            use_container_width=True,
+            width="stretch",
         )
     st.markdown("##### Distribution of window returns")
     rets = melt(log_returns(prices) * 10_000, "ret_bps")
@@ -933,7 +949,7 @@ def history_risk(df: pd.DataFrame, symbols: list[str]) -> None:
             color="symbol:N",
             tooltip=["symbol", "count()"],
         ),
-        use_container_width=True,
+        width="stretch",
     )
     st.caption("Wider, fatter-tailed distributions mean a more volatile symbol.")
 
@@ -956,7 +972,7 @@ def history_correlation(df: pd.DataFrame, symbols: list[str]) -> None:
             )
             + base.mark_text(fontSize=12).encode(text=alt.Text("corr:Q", format=".2f"))
         ).properties(height=max(220, 45 * len(corr))),
-        use_container_width=True,
+        width="stretch",
     )
     st.caption(
         "1 = always move together, 0 = unrelated, -1 = move opposite. "
@@ -971,7 +987,7 @@ def history_liquidity(df: pd.DataFrame) -> None:
             st.markdown("##### Spread over time")
             st.altair_chart(
                 line_chart(df, "feature_timestamp", "spread_bps", None, False),
-                use_container_width=True,
+                width="stretch",
             )
     with right:
         if "dollar_volume" in df:
@@ -990,7 +1006,7 @@ def history_liquidity(df: pd.DataFrame) -> None:
                     ],
                 )
                 .interactive(bind_y=False),
-                use_container_width=True,
+                width="stretch",
             )
     prof = intraday_profile(df)
     metrics = [c for c in ["volume", "spread_bps"] if c in prof]
@@ -1008,7 +1024,7 @@ def history_liquidity(df: pd.DataFrame) -> None:
                     color="symbol:N",
                     tooltip=["symbol", "hour", alt.Tooltip(f"{metric}:Q", format=",.2f")],
                 ),
-                use_container_width=True,
+                width="stretch",
             )
     st.caption(
         "Averages per hour of day over the chosen period: when each symbol is most "
@@ -1037,10 +1053,10 @@ def monitor_session() -> None:
         st.warning("No data for this selection.")
         return
     st.altair_chart(
-        line_chart(data, "captured_at", metric, "Captured at", rebase), use_container_width=True
+        line_chart(data, "captured_at", metric, "Captured at", rebase), width="stretch"
     )
     summary = data.groupby("symbol")[metric].agg(["count", "min", "mean", "max", "std"]).reset_index()
-    st.dataframe(summary, hide_index=True, use_container_width=True)
+    st.dataframe(summary, hide_index=True, width="stretch")
     d1, d2 = st.columns([1, 4])
     d1.download_button("Download CSV", hist.to_csv(index=False), "bullseye_session.csv", "text/csv")
     if d2.button("Clear snapshots"):
@@ -1113,23 +1129,23 @@ def sidebar() -> dict:
         staleness = st.number_input(
             "Mark STALE after (s, 0 = never)",
             min_value=0.0,
-            value=60.0,
+            value=15.0,
             step=5.0,
             key="stale",
             bind=URL,
         )
         st.markdown("### Refresh")
-        auto = st.toggle("Auto-refresh", value=False, key="auto", bind=URL)
+        auto = st.toggle("Auto-refresh", value=True, key="auto", bind=URL)
         interval = st.select_slider(
             "Interval",
             # strings, because values read back from the URL arrive as text
-            options=["2s", "5s", "10s", "15s", "30s", "60s"],
-            value="5s",
+            options=["1s", "2s", "5s", "10s", "15s", "30s", "60s"],
+            value="2s",
             disabled=not auto,
             key="every",
             bind=URL,
         )
-        if st.button("Refresh now", use_container_width=True):
+        if st.button("Refresh now", width="stretch"):
             st.rerun()
         with st.expander("Advanced (engineering)"):
             api_url = st.text_input("Serving API URL", value=DEFAULT_API_URL, key="api", bind=URL)
@@ -1154,26 +1170,47 @@ def sidebar() -> dict:
     }
 
 
+def api_client(base_url: str, timeout: float) -> ServingApiClient:
+    """One client per browser session, so its HTTP connection is kept alive and
+    reused on every refresh instead of reconnecting each time."""
+    key = (base_url, timeout)
+    cached = st.session_state.get("_api_client")
+    if cached is None or cached[0] != key:
+        config = ServingClientConfig(base_url=base_url, timeout_seconds=timeout)
+        cached = (key, ServingApiClient(config))
+        st.session_state["_api_client"] = cached
+    return cached[1]
+
+
 def main() -> None:
     st.set_page_config(page_title="Bullseye Market Monitor", layout="wide")
     st.markdown(CSS, unsafe_allow_html=True)
     opts = sidebar()
-    client = ServingApiClient(
-        ServingClientConfig(base_url=opts["api_url"], timeout_seconds=opts["timeout"])
-    )
+    client = api_client(opts["api_url"], opts["timeout"])
 
     # Live sections are fragments: on auto-refresh only they rerun, not the whole page.
     def live(fn):
         return st.fragment(fn, run_every=opts["every"])
 
+    # BigQuery-backed sections refresh once a minute at most (the query cache's TTL).
+    def slow(fn):
+        return st.fragment(fn, run_every=60 if opts["every"] else None)
+
     live(render_header)(client)
     tabs = st.tabs(["Overview", "Symbol detail", "History and analytics"], key="tab", bind=URL)
-    with tabs[0]:
-        live(tab_overview)(client, opts)
-    with tabs[1]:
-        live(tab_symbol)(client, opts)
-    with tabs[2]:
-        tab_history(opts, live)
+    # Only the open tab runs. Streamlit otherwise runs every tab's code (and its
+    # API calls, BigQuery queries and charts) on each refresh, hidden or not.
+    if tabs[0].open:
+        with tabs[0]:
+            live(tab_overview)(client, opts)
+    if tabs[1].open:
+        with tabs[1]:
+            symbol = pick_symbol(opts)
+            live(tab_symbol)(client, opts, symbol)
+            slow(symbol_history)(opts, symbol)
+    if tabs[2].open:
+        with tabs[2]:
+            tab_history(opts, live)
     with st.expander("Metric definitions"):
         st.markdown(GLOSSARY)
 

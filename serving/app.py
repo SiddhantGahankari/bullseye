@@ -228,15 +228,33 @@ def create_app(
         found_count = 0
         missing_count = 0
 
-        unique_symbols = {sym.strip().upper() for sym in request.symbols if sym.strip()}
+        unique_symbols = list(
+            dict.fromkeys(sym.strip().upper() for sym in request.symbols if sym.strip())
+        )
+
+        # One Bigtable request for the whole watchlist. If it fails (for example one
+        # unreadable row), fall back to per-symbol reads so one bad row only blanks
+        # its own symbol.
+        try:
+            records = s.read_latest_many(
+                unique_symbols,
+                feature_group=request.feature_group,
+                feature_version=request.feature_version,
+            )
+        except Exception as err:
+            logger.warning("Batch read failed, reading symbols one by one: %s", err)
+            records = None
 
         for symbol in unique_symbols:
             try:
-                record = s.read_latest(
-                    symbol,
-                    feature_group=request.feature_group,
-                    feature_version=request.feature_version,
-                )
+                if records is not None:
+                    record = records.get(symbol)
+                else:
+                    record = s.read_latest(
+                        symbol,
+                        feature_group=request.feature_group,
+                        feature_version=request.feature_version,
+                    )
                 if record is not None:
                     results[symbol] = FeatureRecordResponse.from_feature_record(
                         record,

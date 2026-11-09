@@ -9,6 +9,8 @@ from dotenv import dotenv_values
 from config.secrets import ALPACA_SECRET_IDS, SecretReader, read_secret_manager
 
 DEFAULT_ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+# Streamed by run_ingestion.py and shown in the dashboard when no symbols are given.
+DEFAULT_SYMBOLS = ("AAPL", "MSFT", "NVDA", "TSLA", "AMZN", "GOOGL", "META", "AMD")
 
 
 @dataclass(frozen=True)

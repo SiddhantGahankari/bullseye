@@ -6,8 +6,10 @@ Alpaca WebSocket → run_ingestion.py → Kafka (market-events) → Flink job
     → serving API (:8000) → Streamlit dashboard (:8501)
 ```
 
-The Flink job computes features over a 1-minute window that slides every 5 seconds,
-so each symbol gets a fresh feature every 5 s, covering the last minute of trades.
+The Flink job computes features over a 1-minute window that slides every 2 seconds,
+so each symbol gets a fresh feature every 2 s, covering the last minute of trades.
+A window is written once the watermark passes its end, so a feature lands about
+2 s after its window closes.
 
 There are two ways to run it. Pick one:
 
@@ -151,15 +153,18 @@ cd ~/kafka_2.13-4.1.0 && bin/kafka-server-start.sh config/server.properties
 
 | When | Command | What you get |
 | --- | --- | --- |
-| US market open (9:30–16:00 ET, Mon–Fri) | `ALPACA_FEED_URL=wss://stream.data.alpaca.markets/v2/iex uv run python scripts/run_ingestion.py AAPL MSFT NVDA TSLA` | Real trades. Numbers move. |
+| US market open (9:30–16:00 ET, Mon–Fri) | `ALPACA_FEED_URL=wss://stream.data.alpaca.markets/v2/iex uv run python scripts/run_ingestion.py` | Real trades for the 8 default stocks. Numbers move. |
 | Market closed / testing | `ALPACA_FEED_URL=wss://stream.data.alpaca.markets/v2/test uv run python scripts/run_ingestion.py` | FAKEPACA only. See note below. |
 
-With no symbols, it subscribes to FAKEPACA on the test feed and AAPL and MSFT
-otherwise. Check that the log shows `Alpaca stream handshake confirmed`.
+With no symbols, it subscribes to FAKEPACA on the test feed and otherwise to the
+8 default stocks: AAPL, MSFT, NVDA, TSLA, AMZN, GOOGL, META and AMD (`DEFAULT_SYMBOLS`
+in `config/settings.py`). Pass symbols to choose others, e.g.
+`... run_ingestion.py AAPL SPY`. Check that the log shows `Alpaca stream handshake confirmed`.
 
 > **The test feed sends the same fake trade (FAKEPACA, $134.56, size 3) every
-> ~5 s.** Features are still computed every 5 s, but price, VWAP, spread, volume
-> and trade count stay the same every time. Use the IEX feed to see real changes.
+> ~5 s.** Windows only close when a new event arrives, so on this feed features
+> are written in small bursts about every 5 s rather than steadily every 2 s. Price,
+> VWAP, spread, volume and trade count stay the same every time. Use the IEX feed to see real changes.
 > IEX carries only a small share of US trading, so pick busy symbols (AAPL,
 > NVDA, TSLA) for visible movement.
 
@@ -174,8 +179,8 @@ Check:
 - No `that store is disabled` line for Bigtable at startup (for BigQuery it is
   expected in option B).
 - It prints `MarketEventEnvelope(...)` per event, then `WindowResult(...)` lines.
-- A few seconds after start, it prints `stored <SYMBOL> @ <time>` **every 5
-  seconds** per symbol (`…:05`, `…:10`, `…:15`, …). Each stored feature covers the
+- A few seconds after start, it prints `stored <SYMBOL> @ <time>` **every 2
+  seconds** per symbol (`…:02`, `…:04`, `…:06`, …). Each stored feature covers the
   last minute.
 
 Checkpoints go to `checkpoints/` (git-ignored). **Restart this job after any
@@ -198,7 +203,7 @@ curl -s localhost:8000/features/AAPL      # or FAKEPACA on the test feed
 `/ready` returns `"status":"ready"`. `/features/<SYMBOL>` returns `vwap`,
 `volume`, `trade_count`, `quote_count`, `open/high/low/close_price`, `mid_price`,
 `spread`, `trade_intensity`, `volume_intensity`, `freshness_seconds` and
-`is_stale`. Run it twice 5 s apart: `feature_timestamp` should move by 5 s.
+`is_stale`. Run it twice a few seconds apart: `feature_timestamp` should move in 2 s steps.
 
 **Terminal 5: dashboard**
 
@@ -208,11 +213,15 @@ uv run --group serving --group bigquery streamlit run dashboard/app.py --server.
 
 Open http://localhost:8501. In the sidebar:
 
-1. Put your symbols in the watchlist (the ones ingestion subscribes to).
-2. Turn on **Auto-refresh** and set the interval to **5s**. It is off by default;
-   without it the page only updates when you click **Refresh now**.
-3. Optionally lower **Mark STALE after** to about 15 s, since a fresh feature now
-   arrives every 5 s.
+1. The watchlist starts with the same 8 default stocks. If you passed other
+   symbols to ingestion, put those in the watchlist instead.
+2. **Auto-refresh** is on by default at **2s**, matching the window slide. Turn
+   it off to freeze the page; then it only updates when you click **Refresh now**.
+3. **Mark STALE after** defaults to 15 s. A feature older than that means the
+   pipeline has stopped writing for that symbol.
+
+Only the open tab refreshes. The Symbol detail tab's "Last hour" chart and the
+History tab read BigQuery, so they refresh at most once a minute.
 
 The serving API URL is under **Advanced**. It defaults to `http://localhost:8000`,
 or `BULLSEYE_SERVING_API_URL` if set.
@@ -239,8 +248,8 @@ BULLSEYE_TEST_KAFKA_BOOTSTRAP=localhost:9092 uv run --group flink pytest -m "fli
 
 - **Dashboard values don't change.** On the test feed, this is expected (see the
   note in terminal 2). Otherwise check that Auto-refresh is on, and that terminal 3
-  prints `stored …` every 5 s. If it prints only once a minute, it is running old
-  code. Restart it.
+  prints `stored …` every 2 s. If it prints less often, it is running old code.
+  Restart it.
 - **Dashboard says "Data feed offline" but `curl localhost:8000/ready` works.**
   Check the Serving API URL under **Advanced** in the sidebar.
 - **`Rate limited [406]: connection limit exceeded`.** Alpaca allows one stream

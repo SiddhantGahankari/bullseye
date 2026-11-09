@@ -50,8 +50,8 @@ class WindowSpec:
 # Starting values until MOD-NFR-TARGETS fixes the freshness budget.
 TUMBLING_1M = WindowSpec(name="tumbling_1m", size_ms=60_000, slide_ms=60_000)
 SLIDING_5M_1M = WindowSpec(name="sliding_5m_1m", size_ms=300_000, slide_ms=60_000)
-# Feeds the online store: one minute of data, refreshed every 5 seconds.
-SLIDING_1M_5S = WindowSpec(name="sliding_1m_5s", size_ms=60_000, slide_ms=5_000)
+# Feeds the online store: one minute of data, refreshed every 2 seconds.
+SLIDING_1M_2S = WindowSpec(name="sliding_1m_2s", size_ms=60_000, slide_ms=2_000)
 # A window keeps accepting events for this long after it first fires. Each such
 # event emits a corrected result, so this adds to state size, not to latency.
 ALLOWED_LATENESS_MS = 5_000
