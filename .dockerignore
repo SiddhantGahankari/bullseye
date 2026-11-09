@@ -1,0 +1,18 @@
+.git
+.venv
+.env
+.env.*
+# .env.example is not needed in images (and may hold real values by mistake)
+secrets
+*-key.json
+service-account*.json
+application_default_credentials.json
+jars
+checkpoints
+infra
+tests
+benchmarks/results
+**/__pycache__
+.pytest_cache
+.ruff_cache
+*.egg-info

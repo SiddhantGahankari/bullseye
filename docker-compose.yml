@@ -1,0 +1,116 @@
+# Whole pipeline on one host: docker compose up -d --build
+# Only the dashboard (8501) is published. Kafka and the serving API stay on the
+# internal compose network. See docs/docker-deploy.md.
+
+x-app: &app
+  build: { context: ., target: app }
+  image: bullseye-app
+  env_file: .env
+  restart: unless-stopped
+
+# GCP service-account key, mounted read-only (never copied into an image).
+x-gcp: &gcp
+  volumes:
+    - type: bind
+      source: ${GCP_KEY_FILE:-./secrets/gcp-key.json}
+      target: /run/secrets/gcp-key.json
+      read_only: true
+      bind:
+        create_host_path: false
+
+x-gcp-env: &gcp-env
+  GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-key.json
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+
+services:
+  kafka:
+    image: apache/kafka:4.1.0
+    restart: unless-stopped
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk # any fixed base64 UUID
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  # Alpaca allows one stream connection per account: keep a single replica and
+  # stop any other run_ingestion.py using the same keys.
+  ingestion:
+    <<: *app
+    command: ["python", "scripts/run_ingestion.py"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  flink:
+    <<: *app
+    build: { context: ., target: flink }
+    image: bullseye-flink
+    command: ["python", "-m", "processing.job"]
+    environment:
+      <<: *gcp-env
+      FLINK_JARS_DIR: /app/jars
+      FLINK_CHECKPOINT_STORAGE_DIR: /app/checkpoints
+    volumes:
+      - type: bind
+        source: ${GCP_KEY_FILE:-./secrets/gcp-key.json}
+        target: /run/secrets/gcp-key.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - flink-checkpoints:/app/checkpoints
+    depends_on:
+      kafka: { condition: service_healthy }
+      ingestion: { condition: service_started } # ingestion creates the topics
+
+  serving:
+    <<: [*app, *gcp]
+    image: bullseye-app
+    command: ["uvicorn", "--factory", "serving.app:create_app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *gcp-env
+    expose: ["8000"] # internal only, no host port
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  dashboard:
+    <<: [*app, *gcp]
+    image: bullseye-app
+    command: ["streamlit", "run", "dashboard/app.py", "--server.headless", "true", "--server.address", "0.0.0.0", "--server.port", "8501"]
+    environment:
+      <<: *gcp-env
+      BULLSEYE_SERVING_API_URL: http://serving:8000
+    ports:
+      - "0.0.0.0:8501:8501" # the only public port
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    depends_on:
+      serving: { condition: service_healthy }
+
+volumes:
+  kafka-data:
+  flink-checkpoints:
