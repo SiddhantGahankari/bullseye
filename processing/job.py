@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from features.calculations.windows import (
+    SLIDING_1M_5S,
     SLIDING_5M_1M,
     TUMBLING_1M,
     WindowSpec,
@@ -277,15 +278,16 @@ def main() -> None:
     if bigtable_settings is None and bigquery_settings is not None:
         logger.warning("BigQuery history needs Bigtable too; features are not stored")
 
-    for spec in (TUMBLING_1M, SLIDING_5M_1M):
+    for spec in (SLIDING_1M_5S, TUMBLING_1M, SLIDING_5M_1M):
         results, too_late = compute_window_aggregates(
             events, spec, allowed_lateness_ms=settings.allowed_lateness_ms
         )
         results.map(repr).print()
         route_to_dead_letter_sink(too_late, settings, f"too-late-{spec.name}")
-        # Only one spec feeds the store: both end on the same minute, and cells
-        # are stamped with the window end, so they would overwrite each other.
-        if spec is TUMBLING_1M and bigtable_settings is not None:
+        # Only one spec feeds the store: windows ending at the same time would
+        # overwrite each other, since cells are stamped with the window end.
+        # SLIDING_1M_5S gives a fresh one-minute feature every 5 seconds.
+        if spec is SLIDING_1M_5S and bigtable_settings is not None:
             write_features(results, bigtable_settings, bigquery_settings)
 
     env.execute(JOB_NAME)

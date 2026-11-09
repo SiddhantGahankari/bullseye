@@ -9,7 +9,8 @@ bookmarked or shared as a link.
 
 import math
 import os
-from datetime import datetime
+import time
+from datetime import UTC, datetime, timedelta
 
 import altair as alt
 import pandas as pd
@@ -27,31 +28,106 @@ from dashboard.client import ServingApiClient, ServingClientConfig
 from dashboard.history import build_history_query, run_history_query
 
 DEFAULT_API_URL = os.environ.get("BULLSEYE_SERVING_API_URL", "http://localhost:8000")
+DEFAULT_WATCHLIST = "AAPL, MSFT, NVDA, TSLA, AMZN, GOOGL, META, AMD"
+HISTORY_LIMIT = 500  # snapshots kept per session for the live view
+HISTORY_RANGES = {
+    "15 min": timedelta(minutes=15),
+    "1 hour": timedelta(hours=1),
+    "6 hours": timedelta(hours=6),
+    "1 day": timedelta(days=1),
+    "7 days": timedelta(days=7),
+}
+URL = "query-params"  # widgets bound to the page URL
+UP, DOWN = "#0f9d58", "#db4437"
+
+FEATURE_LABELS = {
+    "vwap": "VWAP",
+    "mid_price": "Mid",
+    "spread": "Spread ($)",
+    "open_price": "Open",
+    "high_price": "High",
+    "low_price": "Low",
+    "close_price": "Last",
+    "volume": "Volume",
+    "trade_count": "Trades",
+    "quote_count": "Quotes",
+    "trade_intensity": "Trades / s",
+    "volume_intensity": "Shares / s",
+    "spread_bps": "Spread (bps)",
+    "range": "Range ($)",
+    "range_bps": "Range (bps)",
+    "range_position": "Pos. in Range %",
+    "change_pct": "Change %",
+    "vwap_dev_bps": "vs VWAP (bps)",
+    "dollar_volume": "$ Volume",
+    "avg_trade_size": "Avg Trade Size",
+    "quote_trade_ratio": "Quotes / Trade",
+    "freshness_s": "Data Age (s)",
+    "return_pct": "Return %",
+    "vol_window_pct": "Vol / Window %",
+    "vol_annual_pct": "Ann. Vol % (est.)",
+    "max_drawdown_pct": "Max Drawdown %",
+    "beta": "Beta",
+    "corr": "Correlation",
+    "avg_spread_bps": "Avg Spread (bps)",
+    "windows": "Windows",
+    "first": "First",
+    "last": "Last",
+    "high": "High",
+    "low": "Low",
+}
+PRICE_KEYS = ["open_price", "high_price", "low_price", "close_price", "vwap", "mid_price"]
+STATUS_COLORS = alt.Scale(domain=["FRESH", "STALE", "MISSING"], range=[UP, "#f4b400", DOWN])
+# Column order for the overview table: what an analyst scans first, then liquidity.
+OVERVIEW_COLUMNS = [
+    "symbol", "close_price", "change_pct", "vwap", "vwap_dev_bps", "spread_bps",
+    "range_position", "range_bps", "dollar_volume", "volume", "trade_count",
+    "avg_trade_size", "quote_trade_ratio", "trade_intensity", "freshness_s", "status", "alerts",
+]
+
+GLOSSARY = """
+| Metric | Meaning |
+|---|---|
+| **Window** | Every value describes one aggregation window of trades and quotes, not a full session. |
+| **Last / Change %** | Last is the most recent trade in the window. Change % compares it with the window's first trade (Open), so it is the move over roughly the last 1 to 5 minutes, not a daily change. |
+| **VWAP / vs VWAP (bps)** | Volume-weighted average price; how far Last trades above (+) or below (-) it. |
+| **Spread (bps)** | Bid-ask spread as basis points of the mid price. Lower means cheaper to trade. |
+| **Range (bps) / Pos. in Range %** | High minus low as bps of mid; where Last sits in that range (0 = at the low, 100 = at the high). |
+| **$ Volume** | VWAP x volume: the traded notional in the window. |
+| **Avg Trade Size / Quotes per Trade** | Shares per trade; quote updates per trade (high values = heavy quoting, little trading). |
+| **Data Age** | Seconds since the window ended. Above the staleness limit the row is STALE. |
+| **Return %** | Change in Last from the first to the last window of the chosen period. |
+| **Ann. Vol % (est.)** | Std. dev. of window log returns, scaled to a year of US trading hours (252 x 6.5 h). An estimate. |
+| **Max Drawdown %** | Largest fall from a running peak during the period. |
+| **Beta / Correlation** | Sensitivity and correlation of window returns to the chosen benchmark symbol. |
+"""
+
+# Neutral translucent colors so the page reads well in both light and dark themes.
+CSS = """
+<style>
+.block-container {padding-top: 1.6rem; padding-bottom: 2rem;}
+div[data-testid="stMetric"] {
+    background: rgba(128,128,128,.07);
+    border: 1px solid rgba(128,128,128,.2);
+    border-radius: 10px; padding: 10px 14px;
+}
+/* shrink with the card and wrap instead of cutting values off with "..." */
+div[data-testid="stMetricValue"] {font-size: clamp(1.0rem, 2vw, 1.65rem);}
+div[data-testid="stMetricValue"] > div {white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere;}
+div[data-testid="stMetricLabel"] p {font-size: .74rem; text-transform: uppercase; letter-spacing: .04em; opacity: .75;}
+.bx-pill {display:inline-block; padding:3px 10px; border-radius:999px; font-size:.78rem; font-weight:600; margin-right:4px;}
+.bx-ok {background:#0f9d5822; color:#0f9d58;} .bx-warn {background:#f4b40026; color:#b07d00;}
+.bx-err {background:#db443722; color:#db4437;}
+.bx-sub {opacity:.7; font-size:.9rem; margin-top:-.6rem;}
+</style>
+"""
 
 
-def render_header(client: ServingApiClient) -> None:
-    """Render top title and service health banner."""
-    st.set_page_config(
-        page_title="Bullseye Feature Dashboard",
-        layout="wide",
-    )
-    st.title("Bullseye Real-Time Feature Dashboard")
+# ---------------------------------------------------------------- formatting
 
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        st.caption("Low-latency market microstructure features served from Google Cloud Bigtable")
 
-    with col2:
-        try:
-            health = client.check_health()
-            ready = client.check_ready()
-            if ready.get("status") == "ready":
-                st.success("API Online: Ready")
-            else:
-                details = ready.get("details", "Degraded")
-                st.warning(f"Warning: {details}")
-        except Exception as err:
-            st.error(f"API Offline: {err}")
+def _missing(val) -> bool:
+    return val is None or (isinstance(val, float) and math.isnan(val))
 
 
 def format_currency(val: float | None) -> str:
@@ -653,117 +729,453 @@ def tab_symbol(client: ServingApiClient, opts: dict) -> None:
         return
 
     values = record.get("values", {})
-    freshness = record.get("freshness_seconds", 0.0)
-    is_stale = record.get("is_stale", False)
+    df = records_to_frame({symbol: record})
+    row = df.iloc[0]
+    g = row.get
+    alerts = alert_reasons(df, **opts["limits"]).iloc[0]
+    status = pill("STALE", "warn") if record.get("is_stale") else pill("FRESH", "ok")
+    if alerts:
+        status += pill(f"Alert: {alerts}", "err")
+    ts = pd.to_datetime(record.get("feature_timestamp"), utc=True, errors="coerce")
+    ts_txt = ts.tz_convert("America/New_York").strftime("%Y-%m-%d %H:%M:%S ET") if pd.notna(ts) else "N/A"
+    c2.markdown(
+        f"<div style='margin-top:1.9rem'>{status} &nbsp;Window ending {ts_txt}, "
+        f"data age {record.get('freshness_seconds', 0):.1f}s</div>",
+        unsafe_allow_html=True,
+    )
 
-    st.subheader(f"Symbol: {symbol}")
+    st.markdown("##### Price")
+    m = st.columns(4)
+    m[0].metric("Last", format_currency(values.get("close_price")), delta=_fmt(g("change_pct"), "+.2f", "%"))
+    m[1].metric(
+        "VWAP",
+        format_currency(values.get("vwap")),
+        delta=_fmt(g("vwap_dev_bps"), "+.1f", " bps"),
+        help="Delta: how far Last trades above (+) or below (-) VWAP.",
+        delta_color="off",
+    )
+    m[2].metric("Mid", format_currency(values.get("mid_price")))
+    m[3].metric(
+        "Window Range",
+        format_currency(g("range")),
+        delta=_fmt(g("range_bps"), ".0f", " bps"),
+        help=f"Low {format_currency(values.get('low_price'))}, high {format_currency(values.get('high_price'))}.",
+        delta_color="off",
+    )
+    st.markdown("##### Liquidity and activity")
+    m = st.columns(4)
+    m[0].metric(
+        "Spread",
+        format_currency(values.get("spread")),
+        delta=_fmt(g("spread_bps"), ".1f", " bps"),
+        delta_color="off",
+    )
+    m[1].metric("$ Volume", format_compact(g("dollar_volume"), "$"))
+    m[2].metric("Volume", format_number(values.get("volume")))
+    m[3].metric("Trades", format_number(values.get("trade_count")))
+    m = st.columns(4)
+    m[0].metric("Avg Trade Size", _fmt(g("avg_trade_size"), ",.0f", " sh"))
+    m[1].metric("Quotes / Trade", _fmt(g("quote_trade_ratio"), ".2f"))
+    m[2].metric("Trades / s", _fmt(values.get("trade_intensity"), ".2f"))
+    m[3].metric("Shares / s", _fmt(values.get("volume_intensity"), ",.1f"))
 
-    # Metadata row
-    meta_cols = st.columns(4)
-    meta_cols[0].metric("Feature Group", f"{record.get('feature_group')} (v{record.get('feature_version')})")
-    meta_cols[1].metric("Feature Timestamp", record.get("feature_timestamp", "")[:19])
-    meta_cols[2].metric("Available At", record.get("available_at", "")[:19])
-    freshness_label = f"{freshness:.1f}s" + (" (STALE)" if is_stale else "")
-    meta_cols[3].metric("Data Freshness", freshness_label, delta=None)
+    left, right = st.columns([3, 2])
+    with left:
+        st.markdown("##### Price levels in window")
+        prices = pd.DataFrame(
+            [{"level": label(k), "price": values[k]} for k in PRICE_KEYS if values.get(k) is not None]
+        )
+        if not prices.empty:
+            lo, hi = prices["price"].min(), prices["price"].max()
+            pad = max((hi - lo) * 0.3, hi * 0.0005)
+            st.altair_chart(
+                alt.Chart(prices)
+                .mark_circle(size=160, opacity=1)
+                .encode(
+                    y=alt.Y("level:N", sort=None, title=None),
+                    x=alt.X("price:Q", scale=alt.Scale(domain=[lo - pad, hi + pad]), title="USD"),
+                    color=alt.Color("level:N", legend=None),
+                    tooltip=["level", alt.Tooltip("price:Q", format="$,.4f")],
+                ),
+                use_container_width=True,
+            )
+        pos = g("range_position")
+        if pd.notna(pos):
+            st.markdown(f"**Last is at {pos:.0f}% of the window range** (0 = low, 100 = high)")
+            st.progress(min(max(pos / 100, 0.0), 1.0))
+    with right:
+        st.markdown("##### All values")
+        table = pd.DataFrame(
+            [
+                {"Metric": label(k), "Value": round(float(v), 6)}
+                for k, v in row.items()
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and pd.notna(v)
+            ]
+        )
+        st.dataframe(table, hide_index=True, use_container_width=True, height=330)
 
-    st.markdown("---")
+    st.markdown("##### Last hour")
+    hist = fetch_history([symbol], "1 hour", opts, quiet=True)
+    if hist is not None and not hist.empty and {"open_price", "close_price"} <= set(hist):
+        st.altair_chart(price_chart(hist, ["VWAP"], height=240), use_container_width=True)
+    elif hist is not None:
+        st.caption(f"No stored windows for {symbol} in the last hour.")
+    with st.expander("Raw API response"):
+        st.json(record)
 
-    # Metrics row 1: VWAP, Volume, Trades, Quotes
-    row1 = st.columns(4)
-    row1[0].metric("VWAP", format_currency(values.get("vwap")))
-    row1[1].metric("Total Volume", format_number(values.get("volume")))
-    row1[2].metric("Trade Count", format_number(values.get("trade_count")))
-    row1[3].metric("Quote Count", format_number(values.get("quote_count")))
 
-    # Metrics row 2: Prices & Order Book (Open, Close, Mid, Spread)
-    row2 = st.columns(4)
-    row2[0].metric("Open Price", format_currency(values.get("open_price")))
-    row2[1].metric("Close Price", format_currency(values.get("close_price")))
-    row2[2].metric("Mid Price", format_currency(values.get("mid_price")))
-    row2[3].metric("Bid-Ask Spread", format_currency(values.get("spread")))
+# ---------------------------------------------------------------- history and analytics
 
-    # Metrics row 3: Intensities & Extrema
-    row3 = st.columns(4)
-    t_int = values.get("trade_intensity")
-    v_int = values.get("volume_intensity")
-    row3[0].metric("Trade Intensity", f"{t_int:.2f} trades/s" if t_int is not None else "N/A")
-    row3[1].metric("Volume Intensity", f"{v_int:.2f} units/s" if v_int is not None else "N/A")
-    row3[2].metric("High Price", format_currency(values.get("high_price")))
-    row3[3].metric("Low Price", format_currency(values.get("low_price")))
+
+def history_price(df: pd.DataFrame, symbols: list[str]) -> None:
+    a, b, c = st.columns([1.2, 2, 2])
+    view = a.segmented_control("View", ["Candles", "Lines"], default="Candles", key="hist_view")
+    if view == "Lines":
+        cols = numeric_columns(df)
+        metric = b.selectbox(
+            "Metric", cols, index=pick(cols, "close_price"), format_func=label, key="hist_metric"
+        )
+        rebase = c.toggle(
+            "Rebase to 100", value=len(symbols) > 1, key="hist_rebase", help="Compare relative moves"
+        )
+        data = df[["feature_timestamp", "symbol", metric]].dropna()
+        st.altair_chart(
+            line_chart(data, "feature_timestamp", metric, None, rebase), use_container_width=True
+        )
+        return
+    sym = b.selectbox("Symbol", symbols, key="candle_sym")
+    overlays = c.pills(
+        "Overlays",
+        ["VWAP", "Bollinger bands"],
+        selection_mode="multi",
+        default=["VWAP"],
+        key="overlays",
+        help="Bollinger bands: 20-window mean of Last, plus and minus 2 standard deviations.",
+    )
+    data = df[df["symbol"] == sym]
+    if not {"open_price", "high_price", "low_price", "close_price"} <= set(data):
+        st.warning("Candles need open, high, low and close, which this feature group lacks.")
+        return
+    st.altair_chart(price_chart(data, overlays or []), use_container_width=True)
+
+
+def history_risk(df: pd.DataFrame, symbols: list[str]) -> None:
+    bench = st.selectbox(
+        "Benchmark for beta and correlation",
+        symbols,
+        key="bench",
+        help="Add an index ETF such as SPY or QQQ to the watchlist to use it here.",
+    )
+    summary = risk_summary(df, benchmark=bench)
+    if summary.empty:
+        st.info("Not enough data for statistics.")
+        return
+    st.dataframe(
+        styled_table(summary),
+        hide_index=True,
+        use_container_width=True,
+        column_config=column_config(summary.columns),
+    )
+    prices = price_matrix(df)
+
+    def melt(frame: pd.DataFrame, name: str) -> pd.DataFrame:
+        return frame.reset_index().melt(
+            id_vars="feature_timestamp", var_name="symbol", value_name=name
+        ).dropna()
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("##### Cumulative return")
+        cum = melt((prices / prices.bfill().iloc[0] - 1) * 100, "return_pct")
+        st.altair_chart(
+            alt.Chart(cum)
+            .mark_line()
+            .encode(
+                x=alt.X("feature_timestamp:T", title=None),
+                y=alt.Y("return_pct:Q", title="Return %"),
+                color="symbol:N",
+                tooltip=[
+                    "symbol",
+                    alt.Tooltip("feature_timestamp:T", format="%Y-%m-%d %H:%M"),
+                    alt.Tooltip("return_pct:Q", title="Return %", format="+.2f"),
+                ],
+            )
+            .interactive(),
+            use_container_width=True,
+        )
+    with right:
+        st.markdown("##### Drawdown from peak")
+        dd = melt(drawdown_series(prices), "drawdown_pct")
+        st.altair_chart(
+            alt.Chart(dd)
+            .mark_area(opacity=0.3, line=True)
+            .encode(
+                x=alt.X("feature_timestamp:T", title=None),
+                y=alt.Y("drawdown_pct:Q", title="Drawdown %", stack=None),
+                color="symbol:N",
+                tooltip=[
+                    "symbol",
+                    alt.Tooltip("feature_timestamp:T", format="%Y-%m-%d %H:%M"),
+                    alt.Tooltip("drawdown_pct:Q", title="Drawdown %", format=".2f"),
+                ],
+            )
+            .interactive(),
+            use_container_width=True,
+        )
+    st.markdown("##### Distribution of window returns")
+    rets = melt(log_returns(prices) * 10_000, "ret_bps")
+    st.altair_chart(
+        alt.Chart(rets)
+        .mark_bar(opacity=0.55)
+        .encode(
+            x=alt.X("ret_bps:Q", bin=alt.Bin(maxbins=40), title="Window return (bps)"),
+            y=alt.Y("count():Q", title="Windows", stack=None),
+            color="symbol:N",
+            tooltip=["symbol", "count()"],
+        ),
+        use_container_width=True,
+    )
+    st.caption("Wider, fatter-tailed distributions mean a more volatile symbol.")
+
+
+def history_correlation(df: pd.DataFrame, symbols: list[str]) -> None:
+    if len(symbols) < 2:
+        st.info("Pick at least two symbols to compare.")
+        return
+    corr = log_returns(price_matrix(df)).corr()
+    long = corr.rename_axis(index="a", columns="b").stack().rename("corr").reset_index()
+    base = alt.Chart(long).encode(x=alt.X("a:N", title=None), y=alt.Y("b:N", title=None))
+    st.markdown("##### Correlation of window returns")
+    st.altair_chart(
+        (
+            base.mark_rect().encode(
+                color=alt.Color(
+                    "corr:Q", scale=alt.Scale(scheme="redblue", domain=[-1, 1]), title="Corr"
+                ),
+                tooltip=["a", "b", alt.Tooltip("corr:Q", format=".2f")],
+            )
+            + base.mark_text(fontSize=12).encode(text=alt.Text("corr:Q", format=".2f"))
+        ).properties(height=max(220, 45 * len(corr))),
+        use_container_width=True,
+    )
+    st.caption(
+        "1 = always move together, 0 = unrelated, -1 = move opposite. "
+        "Useful for diversification and pair ideas."
+    )
+
+
+def history_liquidity(df: pd.DataFrame) -> None:
+    left, right = st.columns(2)
+    with left:
+        if "spread_bps" in df:
+            st.markdown("##### Spread over time")
+            st.altair_chart(
+                line_chart(df, "feature_timestamp", "spread_bps", None, False),
+                use_container_width=True,
+            )
+    with right:
+        if "dollar_volume" in df:
+            st.markdown("##### $ Volume per window")
+            st.altair_chart(
+                alt.Chart(df)
+                .mark_bar()
+                .encode(
+                    x=alt.X("feature_timestamp:T", title=None),
+                    y=alt.Y("dollar_volume:Q", title="$ Volume", axis=alt.Axis(format="$~s")),
+                    color="symbol:N",
+                    tooltip=[
+                        "symbol",
+                        alt.Tooltip("feature_timestamp:T", format="%Y-%m-%d %H:%M"),
+                        alt.Tooltip("dollar_volume:Q", title="$ Volume", format="$,.0f"),
+                    ],
+                )
+                .interactive(bind_y=False),
+                use_container_width=True,
+            )
+    prof = intraday_profile(df)
+    metrics = [c for c in ["volume", "spread_bps"] if c in prof]
+    if prof.empty or not metrics:
+        return
+    st.markdown("##### Intraday profile (New York time)")
+    for col, metric in zip(st.columns(len(metrics)), metrics, strict=True):
+        with col:
+            st.altair_chart(
+                alt.Chart(prof)
+                .mark_line(point=True)
+                .encode(
+                    x=alt.X("hour:O", title="Hour"),
+                    y=alt.Y(f"{metric}:Q", title=f"Avg {label(metric)}"),
+                    color="symbol:N",
+                    tooltip=["symbol", "hour", alt.Tooltip(f"{metric}:Q", format=",.2f")],
+                ),
+                use_container_width=True,
+            )
+    st.caption(
+        "Averages per hour of day over the chosen period: when each symbol is most "
+        "liquid and cheapest to trade."
+    )
+
+
+def monitor_session() -> None:
+    hist = st.session_state.get("history")
+    if hist is None or hist.empty:
+        st.info(
+            "No snapshots yet. Each Overview refresh is recorded here. "
+            "Turn on **Auto-refresh** in the sidebar to build a live time series."
+        )
+        return
+    num_cols = numeric_columns(hist)
+    a, b, c = st.columns([2, 3, 1])
+    metric = a.selectbox(
+        "Metric", num_cols, index=pick(num_cols, "close_price"), format_func=label, key="mon_metric"
+    )
+    syms = sorted(hist["symbol"].unique())
+    chosen = b.multiselect("Symbols", syms, default=syms[:5], key="mon_syms")
+    rebase = c.toggle("Rebase to 100", key="mon_rebase", help="Compare relative moves")
+    data = hist[hist["symbol"].isin(chosen)][["captured_at", "symbol", metric]].dropna()
+    if data.empty:
+        st.warning("No data for this selection.")
+        return
+    st.altair_chart(
+        line_chart(data, "captured_at", metric, "Captured at", rebase), use_container_width=True
+    )
+    summary = data.groupby("symbol")[metric].agg(["count", "min", "mean", "max", "std"]).reset_index()
+    st.dataframe(summary, hide_index=True, use_container_width=True)
+    d1, d2 = st.columns([1, 4])
+    d1.download_button("Download CSV", hist.to_csv(index=False), "bullseye_session.csv", "text/csv")
+    if d2.button("Clear snapshots"):
+        st.session_state.pop("history", None)
+        st.rerun()
+
+
+def tab_history(opts: dict, live) -> None:
+    source = st.segmented_control(
+        "Source",
+        ["Stored history", "Live snapshots"],
+        default="Stored history",
+        key="source",
+        help="Stored: every window saved in BigQuery. Live snapshots: taken while this page is open.",
+    )
+    if source == "Live snapshots":
+        live(monitor_session)()
+        return
+    a, b = st.columns([4, 1.3])
+    symbols = a.multiselect(
+        "Symbols", opts["watchlist"], default=opts["watchlist"][:4], key="hist_syms"
+    )
+    span = b.selectbox("Period", list(HISTORY_RANGES), index=1, key="range", bind=URL)
+    if not symbols:
+        st.info("Pick at least one symbol.")
+        return
+    df = fetch_history(symbols, span, opts)
+    if df is None:
+        return
+    if df.empty:
+        st.info(f"No stored windows for {', '.join(symbols)} in the last {span}.")
+        return
+    st.caption(f"{len(df):,} windows from BigQuery over the last {span}, cached for up to a minute.")
+    price, risk, corr, liq = st.tabs(["Price", "Returns and risk", "Correlation", "Liquidity"])
+    with price:
+        history_price(df, symbols)
+    with risk:
+        history_risk(df, symbols)
+    with corr:
+        history_correlation(df, symbols)
+    with liq:
+        history_liquidity(df)
+    st.download_button(
+        "Download history CSV", df.to_csv(index=False), "bullseye_history.csv", "text/csv"
+    )
+
+
+# ---------------------------------------------------------------- main
+
+
+def sidebar() -> dict:
+    """Render the sidebar. Every setting is bound to the URL under its key."""
+    with st.sidebar:
+        st.markdown("### Watchlist")
+        watchlist = st.text_area(
+            "Symbols (comma separated, max 100)",
+            value=DEFAULT_WATCHLIST,
+            key="watch",
+            bind=URL,
+            height=80,
+        )
+        st.markdown("### Alerts")
+        st.caption("Symbols over a limit are flagged. 0 turns a check off.")
+        max_bps = st.number_input(
+            "Max spread (bps)", min_value=0.0, value=5.0, step=0.5, key="max_bps", bind=URL
+        )
+        min_vol = st.number_input(
+            "Min volume", min_value=0, value=0, step=1000, key="min_vol", bind=URL
+        )
+        staleness = st.number_input(
+            "Mark STALE after (s, 0 = never)",
+            min_value=0.0,
+            value=60.0,
+            step=5.0,
+            key="stale",
+            bind=URL,
+        )
+        st.markdown("### Refresh")
+        auto = st.toggle("Auto-refresh", value=False, key="auto", bind=URL)
+        interval = st.select_slider(
+            "Interval",
+            # strings, because values read back from the URL arrive as text
+            options=["2s", "5s", "10s", "15s", "30s", "60s"],
+            value="5s",
+            disabled=not auto,
+            key="every",
+            bind=URL,
+        )
+        if st.button("Refresh now", use_container_width=True):
+            st.rerun()
+        with st.expander("Advanced (engineering)"):
+            api_url = st.text_input("Serving API URL", value=DEFAULT_API_URL, key="api", bind=URL)
+            timeout = st.slider(
+                "Request timeout (s)", 1.0, 15.0, 3.0, 0.5, key="timeout", bind=URL
+            )
+            group = st.text_input(
+                "Feature group", value="market_microstructure", key="group", bind=URL
+            )
+            version = st.number_input(
+                "Feature version", min_value=1, value=1, step=1, key="ver", bind=URL
+            )
+    return {
+        "api_url": api_url,
+        "timeout": timeout,
+        "watchlist": parse_symbols(watchlist),
+        "group": group.strip(),
+        "version": int(version),
+        "staleness": staleness or None,
+        "limits": {"max_spread_bps": max_bps, "min_volume": min_vol},
+        "every": int(interval[:-1]) if auto else None,
+    }
 
 
 def main() -> None:
-    api_url = st.sidebar.text_input("Serving API URL", value=DEFAULT_API_URL)
-    client = ServingApiClient(ServingClientConfig(base_url=api_url))
+    st.set_page_config(page_title="Bullseye Market Monitor", layout="wide")
+    st.markdown(CSS, unsafe_allow_html=True)
+    opts = sidebar()
+    client = ServingApiClient(
+        ServingClientConfig(base_url=opts["api_url"], timeout_seconds=opts["timeout"])
+    )
 
-    render_header(client)
+    # Live sections are fragments: on auto-refresh only they rerun, not the whole page.
+    def live(fn):
+        return st.fragment(fn, run_every=opts["every"])
 
-    st.sidebar.markdown("### Feature Lookup")
-    lookup_mode = st.sidebar.radio("Mode", ["Single Symbol", "Batch Portfolio"])
-
-    if lookup_mode == "Single Symbol":
-        symbol_input = st.sidebar.text_input("Stock Symbol", value="AAPL").strip().upper()
-        max_staleness = st.sidebar.number_input(
-            "Max Staleness (seconds, 0 for none)", min_value=0.0, value=60.0
-        )
-        refresh_btn = st.sidebar.button("Refresh")
-
-        if symbol_input:
-            staleness_arg = max_staleness if max_staleness > 0 else None
-            try:
-                record = client.get_features(
-                    symbol_input,
-                    max_staleness=staleness_arg,
-                )
-                if record is not None:
-                    render_feature_card(record)
-                else:
-                    st.info(f"No features currently available for {symbol_input}.")
-            except Exception as err:
-                st.error(f"Error: Failed to fetch features: {err}")
-
-    else:
-        symbols_raw = st.sidebar.text_area("Symbols (comma separated)", value="AAPL, MSFT, GOOG, TSLA")
-        batch_refresh = st.sidebar.button("Refresh Batch")
-        symbol_list = [s.strip().upper() for s in symbols_raw.split(",") if s.strip()]
-
-        if symbol_list:
-            try:
-                batch_data = client.get_features_batch(symbol_list)
-                results = batch_data.get("results", {})
-
-                st.subheader(f"Portfolio Summary ({batch_data.get('found_count')}/{len(symbol_list)} symbols)")
-
-                table_rows = []
-                for sym, rec in results.items():
-                    if rec is not None:
-                        vals = rec.get("values", {})
-                        table_rows.append({
-                            "Symbol": sym,
-                            "VWAP": format_currency(vals.get("vwap")),
-                            "Volume": format_number(vals.get("volume")),
-                            "Mid Price": format_currency(vals.get("mid_price")),
-                            "Spread": format_currency(vals.get("spread")),
-                            "Trades": format_number(vals.get("trade_count")),
-                            "Freshness": f"{rec.get('freshness_seconds'):.1f}s",
-                            "Status": "STALE" if rec.get("is_stale") else "FRESH",
-                        })
-                    else:
-                        table_rows.append({
-                            "Symbol": sym,
-                            "VWAP": "N/A",
-                            "Volume": "N/A",
-                            "Mid Price": "N/A",
-                            "Spread": "N/A",
-                            "Trades": "N/A",
-                            "Freshness": "N/A",
-                            "Status": "MISSING",
-                        })
-
-                st.dataframe(table_rows, use_container_width=True)
-
-            except Exception as err:
-                st.error(f"Error: Batch lookup failed: {err}")
+    live(render_header)(client)
+    tabs = st.tabs(["Overview", "Symbol detail", "History and analytics"], key="tab", bind=URL)
+    with tabs[0]:
+        live(tab_overview)(client, opts)
+    with tabs[1]:
+        live(tab_symbol)(client, opts)
+    with tabs[2]:
+        tab_history(opts, live)
+    with st.expander("Metric definitions"):
+        st.markdown(GLOSSARY)
 
 
 if __name__ == "__main__":

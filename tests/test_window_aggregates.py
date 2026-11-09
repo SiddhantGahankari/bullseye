@@ -9,6 +9,7 @@ from functools import reduce
 import pytest
 
 from features.calculations.windows import (
+    SLIDING_1M_5S,
     SLIDING_5M_1M,
     TUMBLING_1M,
     WindowAggregate,
@@ -54,6 +55,11 @@ class TestWindowSpec:
 
     def test_overlapping_windows_are_not_tumbling(self):
         assert not SLIDING_5M_1M.is_tumbling()
+
+    def test_store_window_refreshes_every_five_seconds(self):
+        assert SLIDING_1M_5S.size_ms == 60_000
+        assert SLIDING_1M_5S.slide_ms == 5_000
+        assert not SLIDING_1M_5S.is_tumbling()
 
     @pytest.mark.parametrize(
         ("size_ms", "slide_ms"), [(0, 1), (1, 0), (-1, -1), (1000, 2000)]
